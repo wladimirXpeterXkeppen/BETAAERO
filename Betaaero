@@ -3969,170 +3969,37 @@ return 'en';
     destroy() { const st = this; st._stopAdaptive && st._stopAdaptive(); st.apply(false, {}); clearInterval(st._camLoop); }
   });
 
-  /* ===== MOD: Keybinds ===== */
-  Mods.reg({
-    id: 'keybinds', name: 'Keybinds', category: 'Controls', icon: 'svg:keyboardRemap', description: 'Key remapping', defaultEnabled: false,
-    settings: [{ id: 'enabledMap', type: 'toggle', label: 'Remap enabled', default: true }],
-    init() {
-      const st = this;
-      function resolve(key) {
-        if (!key) return null;
-        if (key >= '1' && key <= '9') return { key: key, code: 'Digit' + key, keyCode: 48 + parseInt(key), shiftKey: false };
-        const sp = {
-          shift:  { key: 'Shift',  code: 'ShiftLeft',   keyCode: 16,  shiftKey: true },
-          ' ':    { key: ' ',      code: 'Space',       keyCode: 32,  shiftKey: false },
-          enter:  { key: 'Enter',  code: 'Enter',       keyCode: 13,  shiftKey: false },
-          escape: { key: 'Escape', code: 'Escape',      keyCode: 27,  shiftKey: false },
-          '[':    { key: '[',      code: 'BracketLeft', keyCode: 219, shiftKey: false }
-        };
-        if (sp[key]) return sp[key];
-        if (key >= 'a' && key <= 'z') return { key: key, code: 'Key' + key.toUpperCase(), keyCode: key.toUpperCase().charCodeAt(0), shiftKey: false };
-        return null;
-      }
-      st._dispatch = (type, info) => {
-        document.dispatchEvent(new KeyboardEvent(type, { key: info.key, code: info.code, keyCode: info.keyCode, which: info.keyCode, shiftKey: !!info.shiftKey, bubbles: true, cancelable: true, composed: true }));
-      };
-      st._active = new Map();
-      st._handleDown = e => {
-        if (!Mods.on('keybinds')) return;
-        if (!Mods.gs('keybinds', 'enabledMap', true)) return;
-        if (isText()) return;
-        const map = Mods.gs('keybinds', 'mappings', {}) || {};
-        const p = (e.key || '').toLowerCase();
-        const t = map[p];
-        if (!t) return;
-        const info = resolve(t);
-        if (!info) return;
-        e.preventDefault(); e.stopPropagation();
-        if (!st._active.has(e.code)) { st._active.set(e.code, info); st._dispatch('keydown', info); }
-      };
-      st._handleUp = e => {
-        if (!Mods.on('keybinds')) return;
-        if (!Mods.gs('keybinds', 'enabledMap', true)) return;
-        const prev = st._active.get(e.code);
-        if (!prev) return;
-        st._active.delete(e.code);
-        e.preventDefault(); e.stopPropagation();
-        st._dispatch('keyup', prev);
-      };
-      document.addEventListener('keydown', st._handleDown, true);
-      document.addEventListener('keyup', st._handleUp, true);
-    },
-    apply() {},
-    destroy() {
-      const st = this;
-      document.removeEventListener('keydown', st._handleDown, true);
-      document.removeEventListener('keyup', st._handleUp, true);
-      if (st._active && st._dispatch) {
-        for (const info of st._active.values()) { try { st._dispatch('keyup', info); } catch (_) {} }
-        st._active.clear();
-      }
+/* ===== Core: Game Key Remap (旧Keybinds MODの置き換え・常時動作) ===== */
+(function(){
+  function resolve(key){
+    if(!key) return null;
+    if(key>='1'&&key<='9') return {key:key,code:'Digit'+key,keyCode:48+parseInt(key),shiftKey:false};
+    var sp={shift:{key:'Shift',code:'ShiftLeft',keyCode:16,shiftKey:true},' ':{key:' ',code:'Space',keyCode:32,shiftKey:false},enter:{key:'Enter',code:'Enter',keyCode:13,shiftKey:false},escape:{key:'Escape',code:'Escape',keyCode:27,shiftKey:false},'[':{key:'[',code:'BracketLeft',keyCode:219,shiftKey:false}};
+    if(sp[key]) return sp[key];
+    if(key>='a'&&key<='z') return {key:key,code:'Key'+key.toUpperCase(),keyCode:key.toUpperCase().charCodeAt(0),shiftKey:false};
+    return null;
+  }
+  function dispatch(type,info){ document.dispatchEvent(new KeyboardEvent(type,{key:info.key,code:info.code,keyCode:info.keyCode,which:info.keyCode,shiftKey:!!info.shiftKey,bubbles:true,cancelable:true,composed:true})); }
+  var active=new Map();
+  function on(e){
+    if(!Config.get('mods.keybinds.enabledMap',true)) return;
+    if(isText()) return;
+    var map=Config.get('mods.keybinds.mappings',{})||{};
+    if(e.type==='keydown'){
+      var t=map[(e.key||'').toLowerCase()]; if(!t) return;
+      var info=resolve(t); if(!info) return;
+      e.preventDefault(); e.stopPropagation();
+      if(!active.has(e.code)){ active.set(e.code,info); dispatch('keydown',info); }
+    } else {
+      var prev=active.get(e.code); if(!prev) return;
+      active.delete(e.code);
+      e.preventDefault(); e.stopPropagation();
+      dispatch('keyup',prev);
     }
-  });
-
-  /* ===== MOD: CleanUI ===== */
-  Mods.reg({
-    id: 'cleanui', name: 'CleanUI', category: 'Visual', icon: 'svg:sparkles', description: 'Hide in-game images/key prompts/lootboxes', defaultEnabled: true,
-    settings: [
-      { id: 'hideImages', type: 'toggle', label: 'Hide images', default: true },
-      { id: 'hideKeyPrompt', type: 'toggle', label: 'Hide key prompts', default: true },
-      { id: 'hideLootbox', type: 'toggle', label: 'Hide lootboxes', default: true },
-      { id: 'hideTopRight', type: 'toggle', label: 'Hide top-right notices', default: true }
-    ],
-    init() {
-      const st = this;
-      st._style = null; st._obs = null; st._hidden = []; st._on = false;
-      const IMGS = ['animation-C5etqHxM.png', 'shopIcon-D024l2NJ.webp', 'pause-BbhhZXQ9.png', 'camera-DFV3d_Lh.png', 'lootbox-bg-DWF2NVEz.webp', 'reward-video-CNh913Nx.png', 'lootbox-kkoFLEhg.png'];
-      const KP = ['.key-prompt-wrapper', '[class*="key-prompt-wrapper"]', '[class*="key-prompt"]', '[class*="key-hint"]', '[class*="keybind-hint"]', '[class*="controls-hint"]'];
-      const LB = ['.lootbox-wrapper.ad-lootbox', '.ad-lootbox', '[class*="ad-lootbox"]'];
-      const css = s => {
-        let o = '';
-        if (s.hideImages) IMGS.forEach(n => { const e = n.replace(/\./g, '\\.'); o += 'img[src*="' + e + '"],img[src*="' + n + '"]{display:none!important;visibility:hidden!important;opacity:0!important;width:0!important;height:0!important;pointer-events:none!important;}'; });
-        if (s.hideKeyPrompt) KP.forEach(sel => { o += sel + '{display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important;}'; });
-        if (s.hideLootbox) LB.forEach(sel => { o += sel + '{display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important;}'; });
-        return o;
-      };
-      const isOwnUI = el => {
-        if (!el || el.nodeType !== 1) return true;
-        if (el.id && el.id.startsWith('ac-')) return true;
-        if (el.id === 'ac-toast') return true;
-        const cl = el.classList;
-        if (cl && (cl.contains('ac-overlay') || cl.contains('ac-window') || cl.contains('ac-modal-mask') || cl.contains('ac-modal') || cl.contains('ac-confirm') || cl.contains('ac-hud') || cl.contains('ac-editor-bar') || cl.contains('ac-editor-hint') || cl.contains('ac-card') || cl.contains('ac-brand') || cl.contains('ac-head') || cl.contains('ac-body') || cl.contains('ac-side') || cl.contains('ac-main') || cl.contains('ac-detail'))) return true;
-        try { if (el.closest && el.closest('.ac-overlay,.ac-modal-mask,#ac-hud-root,#ac-editor,.ac-toast')) return true; } catch (_) {}
-        return false;
-      };
-      const findTR = () => {
-        const out = [];
-        const kids = document.body.children;
-        for (let i = 0; i < kids.length; i++) {
-          const e = kids[i];
-          if (e.tagName === 'SCRIPT' || e.tagName === 'STYLE' || e.tagName === 'IFRAME' || e.tagName === 'CANVAS') continue;
-          if (isOwnUI(e)) continue;
-          const r = e.getBoundingClientRect();
-          if (r.width > 0 && r.width < 150 && r.height < 80 && r.top < 60 && (r.left + r.width) > innerWidth - 150) out.push(e);
-        }
-        return out;
-      };
-      const checkNode = root => {
-        if (!root || root.nodeType !== 1) return;
-        if (isOwnUI(root)) return;
-        const s = Config.get('mods.cleanui') || {};
-        if (s.hideImages && root.tagName === 'IMG') {
-          const src = root.src || '';
-          if (IMGS.some(n => src.indexOf(n) >= 0)) { if (st._hidden.indexOf(root) < 0) { root.dataset.acOrig = root.style.display || ''; root.style.display = 'none'; st._hidden.push(root); } }
-        }
-        if (s.hideImages && root.querySelectorAll) {
-          const imgs = root.querySelectorAll('img');
-          for (let i = 0; i < imgs.length; i++) {
-            const img = imgs[i];
-            const src = img.src || '';
-            if (IMGS.some(n => src.indexOf(n) >= 0)) { if (st._hidden.indexOf(img) < 0) { img.dataset.acOrig = img.style.display || ''; img.style.display = 'none'; st._hidden.push(img); } }
-          }
-        }
-        if (s.hideTopRight) {
-          const r = root.getBoundingClientRect();
-          if (r.width > 0 && r.width < 150 && r.height < 80 && r.top < 60 && (r.left + r.width) > innerWidth - 150) {
-            if (st._hidden.indexOf(root) < 0) { root.dataset.acOrig = root.style.display || ''; root.style.display = 'none'; st._hidden.push(root); }
-          }
-        }
-      };
-      st._apply = () => {
-        const s = Config.get('mods.cleanui') || {};
-        if (!st._style) { st._style = document.createElement('style'); st._style.id = 'ac-cleanui'; document.head.appendChild(st._style); }
-        const nc = css(s);
-        if (st._style.textContent !== nc) st._style.textContent = nc;
-        if (s.hideTopRight) findTR().forEach(e => { if (st._hidden.indexOf(e) < 0) { e.dataset.acOrig = e.style.display || ''; e.style.display = 'none'; st._hidden.push(e); } });
-        if (s.hideImages) document.querySelectorAll('img').forEach(img => {
-          if (isOwnUI(img)) return;
-          const src = img.src || '';
-          if (IMGS.some(n => src.indexOf(n) >= 0)) { if (st._hidden.indexOf(img) < 0) { img.dataset.acOrig = img.style.display || ''; img.style.display = 'none'; st._hidden.push(img); } }
-        });
-        if (!st._obs) {
-          st._obs = new MutationObserver(ms => {
-            if (!st._on) return;
-            for (let i = 0; i < ms.length; i++) {
-              const m = ms[i];
-              for (let j = 0; j < m.addedNodes.length; j++) checkNode(m.addedNodes[j]);
-            }
-          });
-          st._obs.observe(document.body, { childList: true, subtree: true });
-        }
-      };
-      st._clear = () => {
-        if (st._style) { st._style.remove(); st._style = null; }
-        st._hidden.forEach(e => { if (e.dataset && e.dataset.acOrig !== undefined) { e.style.display = e.dataset.acOrig; delete e.dataset.acOrig; } });
-        st._hidden = [];
-        if (st._obs) { st._obs.disconnect(); st._obs = null; }
-      };
-    },
-    apply(enabled) {
-      const st = this;
-      if (enabled) { if (!st._on) { st._on = true; st._apply(); } }
-      else { if (st._on) { st._on = false; st._clear(); } }
-    },
-    destroy() { this._clear && this._clear(); }
-  });
-
+  }
+  document.addEventListener('keydown',on,true);
+  document.addEventListener('keyup',on,true);
+})();
   /* ===== MOD: Crosshair (v32.2: smooth size) ===== */
   Mods.reg({
     id: 'crosshair', name: 'Crosshair', category: 'Gameplay', icon: 'svg:crosshair', description: 'Crosshair-center ray targeting (perf-optimized, smooth scale)', defaultEnabled: false,
