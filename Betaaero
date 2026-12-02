@@ -9213,6 +9213,442 @@ return 'en';
     }
     return { open: open_, close, isOpen: () => eopen, isAlive: () => !!(eopen && eov && document.body.contains(eov)) };
   })();
+/* ===== MOD: Motion Blur ===== */
+Mods.reg({
+  id: 'motionblur',
+  name: 'Motion Blur',
+  category: 'Visual',
+  icon: 'svg:activity',
+  description: 'マウス移動方向にブラーをかける（照準中心はクリアに保つ）',
+  defaultEnabled: false,
+  settings: [
+    { id: 'strength', type: 'slider', label: 'Blur Strength', min: 0, max: 1, step: 0.05, default: 0.4 },
+    { id: 'aimRadius', type: 'slider', label: 'Aim Clear Radius (px)', min: 12, max: 200, step: 2, default: 60 },
+    { id: 'aimFeather', type: 'slider', label: 'Aim Soft Edge (px)', min: 16, max: 300, step: 2, default: 120 },
+    { id: 'mouseThreshold', type: 'slider', label: 'Mouse Threshold', min: 1, max: 20, step: 1, default: 2 },
+    { id: 'maxSpeed', type: 'slider', label: 'Max Speed (px/frame)', min: 10, max: 80, step: 5, default: 40 },
+    { id: 'resolutionScale', type: 'slider', label: 'FBO Resolution', min: 0.25, max: 0.8, step: 0.05, default: 0.4 },
+    { id: 'targetFrameTime', type: 'slider', label: 'Target Frame Time (ms)', min: 10, max: 33, step: 1, default: 16 },
+    { id: 'adaptiveStrength', type: 'toggle', label: 'Adaptive Strength (FPS Guard)', default: true }
+  ],
+
+  init() {
+    const st = this;
+    st._enabled = false;
+    st._destroyed = false;
+    st._renderer = null;
+    st._canvas = null;
+    st._gl = null;
+    st._program = null;
+    st._vao = null;
+    st._fbo = null;
+    st._colorTex = null;
+    st._width = 0;
+    st._height = 0;
+    st._fboWidth = 0;
+    st._fboHeight = 0;
+    st._uniforms = null;
+    st._accumMouseX = 0;
+    st._accumMouseY = 0;
+    st._pollRaf = 0;
+    st._cfg = {};
+    st._warned = false;
+    st._wrappedRender = null;
+    st._previousRender = null;
+    st._lastDrawTime = 0;
+    st._lastFrameTime = performance.now();
+    st._frameTimes = [];
+    st._avgFrameTime = 16;
+    st._currentBlend = 0;
+
+    const unwrap = value => {
+      let v = value;
+      for (let i = 0; i < 8 && v; i++) {
+        const next = v.__v_raw || v._rawValue;
+        if (!next || next === v) break;
+        v = next;
+      }
+      return v;
+    };
+
+    const VERTEX_SHADER = `#version 300 es
+    precision highp float;
+    out vec2 vUv;
+    void main() {
+      vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+      vUv = p;
+      gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+    }`;
+
+    const FRAGMENT_SHADER = `#version 300 es
+    precision highp float;
+    in vec2 vUv;
+    layout(location = 0) out vec4 outColor;
+
+    uniform sampler2D uColor;
+    uniform vec2 uBlurDir;
+    uniform float uStrength;
+    uniform float uAimRadius;
+    uniform float uAimFeather;
+    uniform float uBlendRatio;
+    uniform vec2 uResolution;
+
+    void main() {
+      vec4 center = texture(uColor, vUv);
+      vec2 pixel = (vUv - vec2(0.5)) * uResolution;
+      float dist = length(pixel);
+      float mask = smoothstep(uAimRadius, uAimRadius + max(1.0, uAimFeather), dist);
+
+      if (mask <= 0.001 || uStrength <= 0.001) {
+        outColor = center;
+        return;
+      }
+
+      vec4 s1 = texture(uColor, vUv - uBlurDir * 0.35);
+      vec4 s2 = texture(uColor, vUv - uBlurDir * 0.75);
+
+      vec4 blurred = center * 0.5 + s1 * 0.3 + s2 * 0.2;
+      outColor = mix(center, blurred, mask * uBlendRatio);
+    }`;
+
+    function compileShader(gl, type, source) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, source);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+        const msg = gl.getShaderInfoLog(s) || 'shader failed';
+        gl.deleteShader(s);
+        throw new Error(msg);
+      }
+      return s;
+    }
+
+    function createProgram(gl) {
+      const vs = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER);
+      const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
+      const program = gl.createProgram();
+      gl.attachShader(program, vs);
+      gl.attachShader(program, fs);
+      gl.linkProgram(program);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        const msg = gl.getProgramInfoLog(program) || 'link failed';
+        gl.deleteProgram(program);
+        throw new Error(msg);
+      }
+      return program;
+    }
+
+    st._onContextLost = () => { st._cleanupResources(); };
+
+    st._cleanupResources = () => {
+      const gl = st._gl;
+      if (gl && !gl.isContextLost()) {
+        try { if (st._program) gl.deleteProgram(st._program); } catch (_) {}
+        try { if (st._vao) gl.deleteVertexArray(st._vao); } catch (_) {}
+        try { if (st._fbo) gl.deleteFramebuffer(st._fbo); } catch (_) {}
+        try { if (st._colorTex) gl.deleteTexture(st._colorTex); } catch (_) {}
+      }
+      st._program = null;
+      st._vao = null;
+      st._fbo = null;
+      st._colorTex = null;
+      st._uniforms = null;
+      st._width = st._height = 0;
+      st._fboWidth = st._fboHeight = 0;
+    };
+
+    st._ensureProgram = gl => {
+      if (st._gl !== gl) { st._cleanupResources(); st._gl = gl; }
+      if (st._program && st._vao && st._uniforms) return;
+      st._program = createProgram(gl);
+      st._vao = gl.createVertexArray();
+      if (!st._vao) throw new Error('VAO failed');
+      st._uniforms = {};
+      ['uColor','uBlurDir','uStrength','uAimRadius','uAimFeather','uBlendRatio','uResolution'].forEach(name => {
+        st._uniforms[name] = gl.getUniformLocation(st._program, name);
+      });
+    };
+
+    st._ensureTarget = (gl, width, height) => {
+      const cfg = st._cfg || {};
+      const scale = Math.max(0.25, Math.min(0.8, Number(cfg.resolutionScale ?? 0.4)));
+      const fw = Math.max(2, Math.floor(width * scale));
+      const fh = Math.max(2, Math.floor(height * scale));
+
+      if (st._fbo && st._width === width && st._height === height &&
+          st._fboWidth === fw && st._fboHeight === fh) return;
+
+      if (st._fbo) {
+        try { gl.deleteFramebuffer(st._fbo); } catch (_) {}
+        try { gl.deleteTexture(st._colorTex); } catch (_) {}
+      }
+
+      st._fbo = gl.createFramebuffer();
+      st._colorTex = gl.createTexture();
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, st._colorTex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, fw, fh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, st._fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, st._colorTex, 0);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        throw new Error('FBO incomplete');
+      }
+
+      st._width = width;
+      st._height = height;
+      st._fboWidth = fw;
+      st._fboHeight = fh;
+    };
+
+    st._onMouseMove = (e) => {
+      if (!document.pointerLockElement) return;
+      st._accumMouseX += (e.movementX || 0);
+      st._accumMouseY += (e.movementY || 0);
+    };
+
+    st._updateFrameTime = () => {
+      const now = performance.now();
+      const dt = now - st._lastFrameTime;
+      st._lastFrameTime = now;
+      if (dt > 0 && dt < 100) {
+        st._frameTimes.push(dt);
+        if (st._frameTimes.length > 30) st._frameTimes.shift();
+        const sum = st._frameTimes.reduce((a, b) => a + b, 0);
+        st._avgFrameTime = sum / st._frameTimes.length;
+      }
+    };
+
+    st._afterWorldRender = (renderer) => {
+      if (!st._enabled || st._destroyed) return;
+
+      st._updateFrameTime();
+
+      const gl = renderer.getContext && renderer.getContext();
+      if (!gl || gl.isContextLost()) return;
+      if (gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) !== null) return;
+
+      const mdx = st._accumMouseX;
+      const mdy = st._accumMouseY;
+      const mouseSpeed = Math.sqrt(mdx*mdx + mdy*mdy);
+
+      const cfg = st._cfg || {};
+      const threshold = Math.max(1, Math.min(20, Number(cfg.mouseThreshold ?? 2)));
+      const strength = Math.max(0, Math.min(1, Number(cfg.strength ?? 0.4)));
+      const maxSpeed = Math.max(10, Math.min(80, Number(cfg.maxSpeed ?? 40)));
+      const targetFrameTime = Math.max(10, Math.min(33, Number(cfg.targetFrameTime ?? 16)));
+      const adaptive = cfg.adaptiveStrength !== false;
+
+      if (mouseSpeed < threshold || strength <= 0.001) {
+        st._accumMouseX = 0;
+        st._accumMouseY = 0;
+        return;
+      }
+
+      const now = performance.now();
+      if (now - st._lastDrawTime < 8) return;
+      st._lastDrawTime = now;
+
+      let blendRatio = 1.0;
+      if (adaptive) {
+        const ratio = targetFrameTime / Math.max(1, st._avgFrameTime);
+        blendRatio = Math.max(0.2, Math.min(1.0, ratio));
+      }
+
+      const speedFactor = Math.min(1, mouseSpeed / maxSpeed);
+      const blurX = (mdx / mouseSpeed) * speedFactor * 0.008 * strength * blendRatio;
+      const blurY = -(mdy / mouseSpeed) * speedFactor * 0.008 * strength * blendRatio;
+
+      st._accumMouseX = 0;
+      st._accumMouseY = 0;
+
+      const width = gl.drawingBufferWidth | 0;
+      const height = gl.drawingBufferHeight | 0;
+      if (width < 2 || height < 2) return;
+
+      let saved = null;
+      try {
+        saved = {
+          readFramebuffer: gl.getParameter(gl.READ_FRAMEBUFFER_BINDING),
+          drawFramebuffer: gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING),
+          readBuffer: gl.getParameter(gl.READ_BUFFER),
+          drawBuffer: gl.getParameter(gl.DRAW_BUFFER0),
+          program: gl.getParameter(gl.CURRENT_PROGRAM),
+          vao: gl.getParameter(gl.VERTEX_ARRAY_BINDING),
+          activeTexture: gl.getParameter(gl.ACTIVE_TEXTURE),
+          viewport: gl.getParameter(gl.VIEWPORT),
+          depthTest: gl.isEnabled(gl.DEPTH_TEST),
+          blend: gl.isEnabled(gl.BLEND),
+          cull: gl.isEnabled(gl.CULL_FACE),
+          scissor: gl.isEnabled(gl.SCISSOR_TEST)
+        };
+
+        st._ensureProgram(gl);
+        st._ensureTarget(gl, width, height);
+
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+        gl.readBuffer(gl.BACK);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, st._fbo);
+        gl.blitFramebuffer(0, 0, width, height, 0, 0, st._fboWidth, st._fboHeight, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, saved.readFramebuffer);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, saved.drawFramebuffer);
+        try { gl.readBuffer(saved.readBuffer); } catch (_) {}
+        try { gl.drawBuffers([saved.drawBuffer]); } catch (_) {}
+
+        gl.useProgram(st._program);
+        gl.bindVertexArray(st._vao);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, st._colorTex);
+
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.BLEND);
+        gl.disable(gl.CULL_FACE);
+        gl.disable(gl.SCISSOR_TEST);
+        gl.viewport(0, 0, width, height);
+
+        const u = st._uniforms;
+        gl.uniform1i(u.uColor, 0);
+        gl.uniform2f(u.uBlurDir, blurX, blurY);
+        gl.uniform1f(u.uStrength, strength);
+        gl.uniform1f(u.uAimRadius, Math.max(12, Math.min(200, Number(cfg.aimRadius ?? 60))));
+        gl.uniform1f(u.uAimFeather, Math.max(16, Math.min(300, Number(cfg.aimFeather ?? 120))));
+        gl.uniform1f(u.uBlendRatio, blendRatio);
+        gl.uniform2f(u.uResolution, width, height);
+
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      } catch (error) {
+        if (!st._warned) {
+          console.warn('[Motion Blur] Render failed:', error);
+          st._warned = true;
+        }
+      } finally {
+        if (saved) {
+          try {
+            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, saved.readFramebuffer);
+            gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, saved.drawFramebuffer);
+            try { gl.readBuffer(saved.readBuffer); } catch (_) {}
+            try { gl.drawBuffers([saved.drawBuffer]); } catch (_) {}
+            gl.useProgram(saved.program);
+            gl.bindVertexArray(saved.vao);
+            gl.activeTexture(saved.activeTexture);
+            gl.viewport(saved.viewport[0], saved.viewport[1], saved.viewport[2], saved.viewport[3]);
+            (saved.depthTest ? gl.enable : gl.disable).call(gl, gl.DEPTH_TEST);
+            (saved.blend ? gl.enable : gl.disable).call(gl, gl.BLEND);
+            (saved.cull ? gl.enable : gl.disable).call(gl, gl.CULL_FACE);
+            (saved.scissor ? gl.enable : gl.disable).call(gl, gl.SCISSOR_TEST);
+          } catch (_) {}
+        }
+      }
+    };
+
+    st._attachRenderer = renderer => {
+      if (!renderer || typeof renderer.render !== 'function') return;
+      if (renderer.render.__motionBlurOwner === st) return;
+
+      const previousRender = renderer.render;
+      const wrappedRender = function (scene, camera, ...rest) {
+        const result = previousRender.call(this, scene, camera, ...rest);
+        try {
+          st._afterWorldRender(renderer);
+        } catch (error) {
+          if (!st._warned) {
+            console.warn('[Motion Blur] Hook failed:', error);
+            st._warned = true;
+          }
+        }
+        return result;
+      };
+      wrappedRender.__motionBlurOwner = st;
+      renderer.render = wrappedRender;
+
+      st._renderer = renderer;
+      st._wrappedRender = wrappedRender;
+      st._previousRender = previousRender;
+
+      const canvas = renderer.domElement;
+      if (canvas && canvas !== st._canvas) {
+        if (st._canvas) st._canvas.removeEventListener('webglcontextlost', st._onContextLost);
+        st._canvas = canvas;
+        canvas.addEventListener('webglcontextlost', st._onContextLost, false);
+      }
+    };
+
+    st._stopPoll = () => {
+      if (st._pollRaf) window.cancelAnimationFrame(st._pollRaf);
+      st._pollRaf = 0;
+    };
+
+    st._startPoll = () => {
+      if (st._pollRaf || st._destroyed) return;
+      const poll = () => {
+        if (!st._enabled || st._destroyed) { st._pollRaf = 0; return; }
+        try {
+          const gameWorld = window.AeroClient.Game.world();
+          const unwrapVal = unwrap;
+          const threeScene = gameWorld && unwrapVal(gameWorld.threeScene);
+          const renderer = threeScene && unwrapVal(threeScene.renderer);
+          if (renderer) st._attachRenderer(renderer);
+        } catch (_) {}
+        st._pollRaf = window.requestAnimationFrame(poll);
+      };
+      st._pollRaf = window.requestAnimationFrame(poll);
+    };
+
+    document.addEventListener('mousemove', st._onMouseMove, true);
+  },
+
+  apply(enabled, store) {
+    const st = this;
+    st._enabled = !!enabled;
+    st._cfg = store || {};
+
+    if (st._enabled) {
+      st._warned = false;
+      st._lastDrawTime = 0;
+      st._accumMouseX = 0;
+      st._accumMouseY = 0;
+      st._frameTimes = [];
+      st._lastFrameTime = performance.now();
+      st._startPoll();
+    } else {
+      st._stopPoll();
+    }
+  },
+
+  destroy() {
+    const st = this;
+    st._destroyed = true;
+    st._enabled = false;
+    st._stopPoll();
+    
+    document.removeEventListener('mousemove', st._onMouseMove, true);
+    
+    if (st._canvas) {
+      st._canvas.removeEventListener('webglcontextlost', st._onContextLost);
+    }
+    
+    if (st._renderer && st._wrappedRender && st._renderer.render === st._wrappedRender) {
+      st._renderer.render = st._previousRender;
+    }
+    
+    st._cleanupResources();
+    st._renderer = null;
+    st._canvas = null;
+    st._wrappedRender = null;
+    st._previousRender = null;
+  }
+});
 
   /* ============================================================
      Stats Inline Fix (v32.2) — keep FPS/CPS/PING on one line
