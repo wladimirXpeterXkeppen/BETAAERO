@@ -8372,641 +8372,615 @@ return 'en';
   });
 
   /* ===== GUI ===== */
-  const CATS = ['all', 'favorites', 'HUD', 'Performance', 'Gameplay', 'Visual', 'Controls'];
-  let ov = null, open = false, cat = 'all', search = '', selectedMod = null, currentNav = 'mods';
-  let savedScroll = 0;
-  function iconHTML(m) {
-    if (m.icon && m.icon.startsWith('svg:')) return ICONS[m.icon.slice(4)] || ICONS.grid;
-    if (m.icon && (m.icon.startsWith('http') || m.icon.startsWith('data:'))) return '<img src="' + m.icon + '" alt="">';
-    return ICONS.grid;
-  }
-  function renderDetail(panel, m) {
-    panel.innerHTML = '';
-    const head = ce('div', 'ac-detail-head', panel);
-    const ib = ce('div', 'ac-detail-icon', head); ib.innerHTML = iconHTML(m);
-    const title = ce('div', 'ac-detail-title', head);
-    const h3 = ce('h3', '', title); h3.textContent = m.name;
-    const p = ce('p', '', title); p.textContent = m.description || '';
-    const cb = ce('button', 'ac-detail-close', head);
-    cb.innerHTML = ICONS.x;
-    cb.onclick = () => { selectedMod = null; draw(); };
-    const body = ce('div', 'ac-detail-body', panel);
-    if (m.id === '__core') renderCore(body);
-    else if (m.id === 'keybinds') renderKeybind(body);
-    else if (m.id === 'mp3') renderMp3(body);
-    else if (m.settings && m.settings.length) renderModSettings(body, m);
-    else {
-      const e = ce('div', '', body);
-      e.style.cssText = 'padding:20px;text-align:center;opacity:.5;font-size:12px;';
-      e.textContent = 'No settings available';
-    }
-  }
-  function renderMp3(box) {
-    const st = Mods.get('mp3');
-    renderModSettings(box, st);
-    const hook = () => { try { draw(); } catch (_) {} };
-    st._onChange.push(hook);
-    const obs = new MutationObserver(() => {
-      if (!document.body.contains(box)) {
-        const i = st._onChange.indexOf(hook);
-        if (i >= 0) st._onChange.splice(i, 1);
-        obs.disconnect();
-      }
-    });
-    obs.observe(document.body, { childList: true, subtree: true });
-    const t1 = ce('div', 'ac-section-title', box); t1.textContent = 'PLAYER';
-    const player = ce('div', '', box);
-    player.style.cssText = 'padding:12px;background:rgba(59,130,246,.08);border:1px solid rgba(59,130,246,.2);border-radius:8px;margin-bottom:12px;';
-    const np = ce('div', '', player);
-    np.style.cssText = 'font-size:12.5px;color:#fff;font-weight:600;margin-bottom:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-    np.textContent = (st._index >= 0 && st._playlist[st._index]) ? st._playlist[st._index].name : 'No Track';
-    const tr = ce('div', '', player);
-    tr.style.cssText = 'font-size:10.5px;color:#8a8d96;font-variant-numeric:tabular-nums;margin-bottom:8px;';
-    const sw = ce('div', '', player);
-    sw.style.cssText = 'position:relative;height:5px;background:rgba(255,255,255,.08);border-radius:3px;margin-bottom:12px;cursor:pointer;';
-    const sf = ce('div', '', sw);
-    sf.style.cssText = 'position:absolute;left:0;top:0;height:100%;background:linear-gradient(90deg,#3b82f6,#60a5fa);width:0%;border-radius:3px;pointer-events:none;';
-    sw.onclick = e => { const r = sw.getBoundingClientRect(); const p = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); if (st._audio && isFinite(st._audio.duration)) st._audio.currentTime = p * st._audio.duration; };
-    const ctr = ce('div', '', player);
-    ctr.style.cssText = 'display:flex;align-items:center;justify-content:center;gap:10px;';
-    function mk(icon, title, onClick, primary) {
-      const b = ce('button', '', ctr);
-      b.innerHTML = icon;
-      b.title = title;
-      b.style.cssText = 'width:36px;height:36px;border-radius:8px;background:' + (primary ? '#3b82f6' : 'rgba(255,255,255,.06)') + ';border:none;color:' + (primary ? '#fff' : '#c4c7cf') + ';cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0;';
-      b.querySelector('svg').style.cssText = 'width:16px;height:16px;';
-      b.onclick = e => { e.stopPropagation(); onClick(); };
-      return b;
-    }
-    mk(ICONS.skipBack, 'Previous', () => { st.prev(); draw(); });
-    mk(st._playing ? ICONS.pause : ICONS.play, 'Play/Pause', () => { st.toggle(); draw(); }, true);
-    mk(ICONS.skipFwd, 'Next', () => { st.next(); draw(); });
-    mk(ICONS.stop, 'Stop', () => { st.stopAll(); draw(); });
-    function fmt(s) { if (!isFinite(s)) return '0:00'; const m = Math.floor(s / 60), ss = Math.floor(s % 60); return m + ':' + (ss < 10 ? '0' : '') + ss; }
-    const ut = () => { if (!st._audio) return; const c = st._audio.currentTime || 0, d = st._audio.duration || 0; tr.textContent = fmt(c) + ' / ' + (isFinite(d) ? fmt(d) : '--:--'); sf.style.width = d > 0 ? ((c / d) * 100) + '%' : '0%'; };
-    ut();
-    const tid = setInterval(() => {
-      if (!document.body.contains(sw)) { clearInterval(tid); return; }
-      const n = (st._index >= 0 && st._playlist[st._index]) ? st._playlist[st._index].name : 'No Track';
-      if (np.textContent !== n) np.textContent = n;
-      ut();
-    }, 200);
-    const t2 = ce('div', 'ac-section-title', box); t2.textContent = 'PLAYLIST (IndexedDB)';
-    const info = ce('div', '', box);
-    info.style.cssText = 'padding:10px 12px;border-radius:6px;background:rgba(59,130,246,.08);font-size:11.5px;color:#c4c7cf;margin-bottom:8px;';
-    info.textContent = st._playlist.length + ' tracks / #' + (st._index + 1);
-    const row = ce('div', '', box);
-    row.style.cssText = 'display:flex;gap:6px;margin-bottom:8px;';
-    const a1 = ce('button', 'ac-btn', row);
-    a1.innerHTML = ICONS.upload + ' Add Files';
-    a1.style.flex = '1';
-    a1.onclick = () => st.openFileDialog();
-    const a2 = ce('button', 'ac-btn secondary', row);
-    a2.textContent = 'Clear All';
-    a2.style.flex = '1';
-    a2.onclick = () => { Confirm.open({ title: 'Clear playlist', message: 'Remove all tracks and delete the files from IndexedDB?', okText: 'Clear', danger: true, onOk: () => { st.clearPlaylist().then(() => draw()); } }); };
-    const ur = ce('div', '', box);
-    ur.style.cssText = 'display:flex;gap:6px;margin-bottom:8px;';
-    const ui = ce('input', '', ur);
-    ui.type = 'text';
-    ui.placeholder = 'https://... (mp3 URL)';
-    ui.style.cssText = 'flex:1;background:#0f0f11;color:#e6e9ef;border:1px solid rgba(255,255,255,.08);border-radius:6px;padding:7px 10px;font:inherit;font-size:12px;outline:none;';
-    const ua = ce('button', 'ac-btn', ur);
-    ua.textContent = 'Add URL';
-    ua.onclick = () => { if (ui.value.trim()) { st.addUrl(ui.value.trim()); ui.value = ''; draw(); } };
-    if (st._playlist.length) {
-      const list = ce('div', '', box);
-      list.style.cssText = 'max-height:240px;overflow-y:auto;';
-      st._playlist.forEach((tr2, i) => {
-        const it = ce('div', '', list);
-        it.style.cssText = 'display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:5px;cursor:pointer;font-size:11.5px;color:' + (i === st._index ? '#93c5fd' : '#c4c7cf') + ';background:' + (i === st._index ? 'rgba(59,130,246,.12)' : 'transparent') + ';';
-        it.onclick = () => { st.play(i); draw(); };
-        const n = ce('span', '', it); n.textContent = (i + 1); n.style.cssText = 'min-width:20px;opacity:.5;';
-        const nm = ce('span', '', it); nm.textContent = tr2.name; nm.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-        const del = ce('button', '', it);
-        del.innerHTML = ICONS.trash;
-        del.style.cssText = 'width:22px;height:22px;border-radius:4px;background:rgba(255,80,80,.1);border:1px solid rgba(255,80,80,.3);color:#ff8899;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0;';
-        del.querySelector('svg').style.cssText = 'width:11px;height:11px;';
-        del.onclick = e => { e.stopPropagation(); st.removeTrack(i).then(() => draw()); };
-        it.appendChild(del);
-      });
-    }
-  }
-  function renderCore(box) {
-    const r = ce('div', 'ac-setting', box);
-    const l = ce('label', '', r); l.textContent = 'Open key';
-    const b = ce('button', '', r);
-    b.style.cssText = 'min-width:110px;padding:6px 12px;border-radius:6px;cursor:pointer;font:inherit;background:#0f0f11;color:#e6e9ef;border:1px solid rgba(255,255,255,.08);margin-left:auto;';
-    b.textContent = pk(Config.get('core.keybinds.gui.open', 'ShiftRight'));
-    b.onclick = () => {
-      b.textContent = '...';
-      const h2 = e => { e.preventDefault(); e.stopPropagation(); document.removeEventListener('keydown', h2, true); Config.set('core.keybinds.gui.open', e.code); b.textContent = pk(e.code); };
-      document.addEventListener('keydown', h2, true);
-    };
-    const r3 = ce('div', 'ac-setting', box);
-    const l3 = ce('label', '', r3); l3.textContent = 'Reset all settings';
-    const rb = ce('button', 'ac-btn secondary', r3);
-    rb.textContent = 'RESET';
-    rb.style.marginLeft = 'auto';
-    rb.style.color = '#ff8899';
-    rb.onclick = () => {
-      Confirm.open({
-        title: 'Reset all settings',
-        message: 'Clear all mods, HUD positions, profiles, plugins, and MP3 files. Continue?',
-        okText: 'Reset', danger: true,
-        onOk: () => { Config.reset(); PDB.clear().then(() => IDB.clear()).then(() => location.reload()); }
-      });
-    };
-    const inf = ce('div', '', box);
-    inf.style.cssText = 'margin-top:14px;padding:12px;border-radius:6px;background:rgba(59,130,246,.08);font-size:11.5px;line-height:1.75;color:#c4c7cf;';
-    inf.innerHTML = '<b style="color:#93c5fd;">AeroClient v32.4.0</b> (Beta)<br>Mods: ' + Mods.all().length + '<br>Start: R-Shift / F8<br><br><b style="color:#93c5fd;">Storage</b><br>Settings: <code>ac.cfg.v29</code> (+ .bak)<br>Plugins: <code>ac-plugins-db</code><br>MP3: <code>ac-db</code>';
-  }
-  function renderKeybind(box) {
-    const tt = ce('div', 'ac-section-title', box); tt.textContent = 'KEYBIND EDITOR';
-    const map = Mods.gs('keybinds', 'mappings', {}) || {};
-    const rev = {};
-    Object.entries(map).forEach(([k, v]) => { rev[v] = k; });
-    const sorted = [...KEYBIND_ACTIONS].sort((a, b) => a.label.localeCompare(b.label));
-    sorted.forEach(act => {
-      const row = ce('div', 'ac-setting', box);
-      const l = ce('label', '', row);
-      l.style.textAlign = 'right';
-      l.textContent = act.label;
-      const ar = ce('span', '', row); ar.textContent = '←'; ar.style.cssText = 'opacity:.4;font-size:13px;';
-      const inp = ce('input', '', row);
-      inp.type = 'text';
-      inp.placeholder = 'key';
-      inp.value = rev[act.id] || '';
-      inp.style.cssText = 'flex:1;background:#0f0f11;color:#e6e9ef;border:1px solid rgba(255,255,255,.1);border-radius:6px;padding:6px 10px;font:inherit;font-size:12px;outline:none;text-align:center;';
-      inp.oninput = () => {
-        const nk = inp.value.trim().toLowerCase();
-        const m = clone(Mods.gs('keybinds', 'mappings', {}) || {});
-        Object.entries(m).forEach(([k, v]) => { if (v === act.id) delete m[k]; });
-        if (nk) { if (m[nk]) delete m[nk]; m[nk] = act.id; }
-        Config.set('mods.keybinds.mappings', m);
-      };
-    });
-  }
-  function renderModSettings(box, m) {
-    m.settings.forEach(s => {
-      if (s.type === 'custom') return;
-      const row = ce('div', 'ac-setting', box);
-      const l = ce('label', '', row); l.textContent = s.label || s.id;
-      const v = Mods.gs(m.id, s.id, s.default);
-      if (s.type === 'toggle') {
-        const b = ce('button', 'ac-toggle-mini' + (v ? ' on' : ''), row);
-        b.style.marginLeft = 'auto';
-        b.onclick = () => {
-          // 毎回 config から現在値を読み直す（クロージャの v は使わない）
-          const cur = !!Mods.gs(m.id, s.id, s.default);
-          const next = !cur;
-          Mods.ss(m.id, s.id, next);
-          b.classList.toggle('on', next);
-        };
-      } else if (s.type === 'slider') {
-        const r = ce('input', '', row);
-        r.type = 'range'; r.min = s.min; r.max = s.max; r.step = s.step || 1; r.value = v;
-        const vl = ce('span', 'val', row);
-        vl.textContent = typeof v === 'number' ? (s.step < 1 ? (+v).toFixed(2) : v) : v;
-        r.oninput = () => { const nv = parseFloat(r.value); vl.textContent = s.step < 1 ? nv.toFixed(2) : nv; Mods.ss(m.id, s.id, nv); };
-      } else if (s.type === 'dropdown') {
-        const sel = ce('select', '', row);
-        s.options.forEach(o => { const op = ce('option', '', sel); op.value = o.value; op.textContent = o.label; if (v == o.value) op.selected = true; });
-        sel.onchange = () => { Mods.ss(m.id, s.id, typeof s.options[0].value === 'number' ? Number(sel.value) : sel.value); };
-      } else if (s.type === 'color') {
-        const i = ce('input', '', row);
-        i.type = 'color'; i.value = v || '#fff'; i.style.marginLeft = 'auto';
-        i.oninput = () => { Mods.ss(m.id, s.id, i.value); };
-      } else if (s.type === 'text') {
-        const i = ce('input', '', row);
-        i.type = 'text'; i.value = v || '';
-        i.oninput = () => { Mods.ss(m.id, s.id, i.value); };
-      } else if (s.type === 'keybind') {
-        const b = ce('button', '', row);
-        b.style.cssText = 'min-width:110px;padding:6px 12px;border-radius:6px;cursor:pointer;font:inherit;background:#0f0f11;color:#e6e9ef;border:1px solid rgba(255,255,255,.08);margin-left:auto;';
-        b.textContent = pk(v || s.default);
-        b.onclick = () => {
-          b.textContent = '...';
-          const h2 = e => { e.preventDefault(); e.stopPropagation(); document.removeEventListener('keydown', h2, true); Mods.ss(m.id, s.id, e.code); b.textContent = pk(e.code); };
-          document.addEventListener('keydown', h2, true);
-        };
-      } else if (s.type === 'button') {
-        const b = ce('button', 'ac-btn', row);
-        b.style.marginLeft = 'auto';
-        b.textContent = s.buttonText || 'Open';
-        b.onclick = () => {
-          const mm = Mods.get(m.id);
-          if (s.id === '__editNormal') mm._openEditor('normal');
-          else if (s.id === '__editTarget') mm._openEditor('target');
-          else if (s.id === '__edit' && mm._toggleEdit) mm._toggleEdit();
-          else if (s.id === '__reset' && mm._resetPosition) mm._resetPosition();
-          else if (mm._btnActions && typeof mm._btnActions[s.id] === 'function') mm._btnActions[s.id]();
-        };
-      }
-    });
-    const hudEntry = HUD.list().find(e => e.modId === m.id);
-    const hasSettings = m.settings && m.settings.some(s => s.type !== 'button');
-    if (hudEntry || hasSettings) {
-      const ttl = ce('div', 'ac-section-title', box); ttl.textContent = 'RESET';
-      if (hudEntry) {
-        const row = ce('div', 'ac-setting', box);
-        const lbl = ce('label', '', row); lbl.textContent = 'HUD position';
-        const btn = ce('button', 'ac-btn secondary', row);
-        btn.textContent = 'Reset Position';
-        btn.style.marginLeft = 'auto';
-        btn.onclick = () => { HUD.resetPos(hudEntry.id); draw(); };
-      }
-      if (hasSettings) {
-        const row = ce('div', 'ac-setting', box);
-        const lbl = ce('label', '', row); lbl.textContent = 'All settings';
-        const btn = ce('button', 'ac-btn secondary', row);
-        btn.textContent = 'Reset to Defaults';
-        btn.style.marginLeft = 'auto';
-        btn.style.color = '#ff8899';
-        btn.onclick = () => {
-          Confirm.open({
-            title: 'Reset ' + m.name,
-            message: 'Reset all settings of "' + m.name + '" to their default values?',
-            okText: 'Reset', danger: true,
-            onOk: () => {
-              const cur = Config.get('mods.' + m.id) || {};
-              const en = cur.__enabled;
-              const next = { __enabled: en === undefined ? (m.defaultEnabled !== false) : en };
-              (m.settings || []).forEach(s => { if (s.default !== undefined) next[s.id] = clone(s.default); });
-              if (m.id === 'crosshair') {
-                if (cur.normalPixelGrids) next.normalPixelGrids = cur.normalPixelGrids;
-                if (cur.targetPixelGrids) next.targetPixelGrids = cur.targetPixelGrids;
-                if (cur.customColors) next.customColors = cur.customColors;
-              }
-              if (m.id === 'mp3' && cur.playlist) next.playlist = cur.playlist;
-              if (m.id === 'keybinds' && cur.mappings) next.mappings = cur.mappings;
-              Config.set('mods.' + m.id, next);
-              try { Config.flush(); } catch (_) {}
-              if (typeof m._resetInternal === 'function') { try { m._resetInternal(); } catch (_) {} }
-              Mods.apply(m.id);
-              draw();
-            }
-          });
-        };
-      }
-    }
-  }
-  function renderGrid(grid) {
-    grid.innerHTML = '';
-    let list;
-    if (cat === 'all') list = Mods.all();
-    else if (cat === 'favorites') list = Mods.all().filter(m => Config.get('favs.' + m.id));
-    else list = Mods.cat(cat);
-    if (search) {
-      const s = search.toLowerCase();
-      list = list.filter(m => m.name.toLowerCase().includes(s) || (m.description || '').toLowerCase().includes(s));
-    }
-    if (!list.length) {
-      const e = ce('div', 'ac-empty', grid);
-      e.textContent = cat === 'favorites' ? 'No favorites yet. Click the heart on a mod card to add it.' : 'No matching mods.';
-      return;
-    }
-    list.forEach(m => card(grid, m));
-  }
-  function card(grid, m) {
-    const en = Mods.on(m.id);
-    const c = ce('div', 'ac-card' + (en ? ' enabled' : ''), grid);
-    const ia = ce('div', 'ac-card-icon-area', c);
-    ia.innerHTML = iconHTML(m);
-    if (m._isPlugin) { const bg = ce('div', 'ac-card-badge', ia); bg.textContent = 'PLUGIN'; }
-    const fav = ce('button', 'ac-card-fav' + (Config.get('favs.' + m.id) ? ' on' : ''), ia);
-    fav.innerHTML = ICONS.heart;
-    fav.onclick = e => { e.stopPropagation(); const f = Config.get('favs', {}); f[m.id] = !f[m.id]; Config.set('favs', f); draw(); };
-    const nm = ce('div', 'ac-card-name', c); nm.textContent = m.name;
-    const opt = ce('div', 'ac-card-options', c); opt.textContent = 'OPTIONS';
-    const g = ce('span', '', opt); g.innerHTML = ICONS.gear;
-    opt.onclick = e => { e.stopPropagation(); selectedMod = m; draw(); };
-    const tog = ce('div', 'ac-card-toggle' + (en ? ' on' : ''), c);
-    tog.textContent = en ? 'ENABLED' : 'DISABLED';
-    tog.onclick = e => {
-      e.stopPropagation(); e.preventDefault();
-      Mods.toggle(m.id);
-      const n = Mods.on(m.id);
-      tog.textContent = n ? 'ENABLED' : 'DISABLED';
-      tog.classList.toggle('on', n);
-      c.classList.toggle('enabled', n);
-    };
-  }
-  function renderProfiles(side) {
-    const ttl = ce('div', 'ac-side-title', side); ttl.textContent = 'PROFILES';
-    const profs = Object.keys(Config.get('profiles', {}) || {});
-    if (!profs.length) { profs.push('Default'); Config.set('profiles.Default', null); }
-    if (profs.indexOf('Default') < 0) profs.unshift('Default');
-    const active = Config.get('core.profile', 'Default');
-    profs.forEach(name => {
-      const p = ce('div', 'ac-profile' + (name === active ? ' on' : ''), side);
-      const ns = ce('span', 'ac-profile-name', p); ns.textContent = name; ns.title = name;
-      const ed = ce('button', 'ac-profile-btn', p);
-      ed.innerHTML = ICONS.pencil;
-      ed.title = 'Rename';
-      ed.onclick = e => {
-        e.stopPropagation();
-        const nn = prompt('Rename "' + name + '" to:', name);
-        if (!nn || nn === name) return;
-        const tr = nn.trim();
-        if (!tr) { alert('Name cannot be empty'); return; }
-        if (tr !== name && Config.get('profiles.' + tr) != null) { alert('Already exists'); return; }
-        const all = Config.get('profiles', {});
-        all[tr] = all[name];
-        delete all[name];
-        Config.set('profiles', all);
-        if (Config.get('core.profile') === name) Config.set('core.profile', tr);
-        draw();
-      };
-      if (name !== 'Default') {
-        const del = ce('button', 'ac-profile-btn danger', p);
-        del.innerHTML = ICONS.trash;
-        del.title = 'Delete';
-        del.onclick = e => {
-          e.stopPropagation();
-          Confirm.open({
-            title: 'Delete profile',
-            message: 'Delete profile "' + name + '"? This cannot be undone.',
-            okText: 'Delete', danger: true,
-            onOk: () => {
-              const all = Config.get('profiles', {});
-              delete all[name];
-              Config.set('profiles', all);
-              if (Config.get('core.profile') === name) {
-                Config.set('core.profile', 'Default');
-                const df = Config.get('profiles.Default');
-                if (df && df.mods) Config.set('mods', clone(df.mods));
-                if (df && df.hud) Config.set('hud', clone(df.hud));
-                Mods.applyAll();
-                HUD.syncAll();
-              }
-              draw();
-            }
-          });
-        };
-      }
-      p.onclick = () => {
-        const cur = Config.get('core.profile', 'Default');
-        if (cur !== name) Config.set('profiles.' + cur, { mods: clone(Config.get('mods', {})), hud: clone(Config.get('hud', {})) });
-        Config.set('core.profile', name);
-        const lo = Config.get('profiles.' + name);
-        if (lo) {
-          if (lo.mods) Config.set('mods', clone(lo.mods));
-          if (lo.hud) Config.set('hud', clone(lo.hud));
+/* ============================================================
+GUI — ONECONFIG (Lunar Client) 風ライトテーマ
+置き換え対象: 旧 /* ===== GUI ===== */ 〜 const GUI = {...};
+============================================================ */
+const OC_CSS = `
+.ac-overlay.oc-overlay{background:rgba(140,170,220,.38)!important;backdrop-filter:blur(4px)!important;-webkit-backdrop-filter:blur(4px)!important;}
+.oc-win{width:min(1240px,96vw);height:min(780px,92vh);background:#fff;border-radius:18px;box-shadow:0 30px 80px rgba(40,70,130,.28),0 0 0 1px rgba(120,150,200,.25);display:flex;overflow:hidden;font-family:Inter,'Segoe UI',Arial,sans-serif;color:#334155;}
+.oc-side{width:220px;flex-shrink:0;background:#f4f8fe;border-right:1px solid #e3ecf7;display:flex;flex-direction:column;padding:18px 12px 12px;}
+.oc-brand{color:#2f6fed;font-weight:800;font-size:17px;letter-spacing:.04em;padding:2px 10px 16px;}
+.oc-nav{display:flex;flex-direction:column;gap:4px;}
+.oc-nav-btn{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:9px;border:none;background:transparent;color:#5b6b84;font:inherit;font-size:13px;font-weight:600;cursor:pointer;text-align:left;transition:.14s;width:100%;}
+.oc-nav-btn svg{width:16px;height:16px;flex-shrink:0;}
+.oc-nav-btn:hover{background:#e9f0fb;color:#2f6fed;}
+.oc-nav-btn.on{background:#2f6fed;color:#fff;box-shadow:0 4px 14px rgba(47,111,237,.35);}
+.oc-sec{margin:16px 10px 6px;font-size:10px;font-weight:800;letter-spacing:.14em;color:#9aa7bd;text-transform:uppercase;}
+.oc-beta{margin-left:auto;background:#2f6fed;color:#fff;font-size:9px;font-weight:800;padding:2px 7px;border-radius:6px;letter-spacing:.06em;}
+.oc-me{margin-top:auto;display:flex;align-items:center;gap:10px;padding:10px 8px 2px;border-top:1px solid #e3ecf7;}
+.oc-me-av{width:34px;height:34px;border-radius:50%;background:#dfe8f5;flex-shrink:0;overflow:hidden;display:flex;align-items:center;justify-content:center;}
+.oc-me-av img{width:100%;height:100%;object-fit:cover;}
+.oc-me-av svg{width:18px;height:18px;color:#8aa0c0;}
+.oc-me-info{flex:1;min-width:0;}
+.oc-me-name{font-size:12.5px;font-weight:700;color:#334155;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.oc-me-sub{font-size:10.5px;color:#9aa7bd;}
+.oc-me-bell{width:30px;height:30px;border-radius:8px;border:none;background:transparent;color:#8aa0c0;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+.oc-me-bell:hover{background:#e9f0fb;color:#2f6fed;}
+.oc-me-bell svg{width:15px;height:15px;}
+.oc-main{flex:1;display:flex;flex-direction:column;min-width:0;background:#fbfdff;}
+.oc-head{display:flex;align-items:center;gap:10px;padding:18px 24px 12px;}
+.oc-arrow{width:30px;height:30px;border-radius:8px;border:1px solid #e3ecf7;background:#fff;color:#5b6b84;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+.oc-arrow:disabled{opacity:.35;cursor:default;}
+.oc-arrow svg{width:14px;height:14px;}
+.oc-title{font-size:19px;font-weight:800;color:#1f2937;}
+.oc-spacer{flex:1;}
+.oc-search{position:relative;display:flex;align-items:center;}
+.oc-search svg{position:absolute;left:11px;width:14px;height:14px;color:#9aa7bd;pointer-events:none;}
+.oc-search input{background:#f1f5fb;border:1px solid #dfe8f5;border-radius:10px;padding:8px 14px 8px 34px;color:#334155;font:inherit;font-size:12.5px;width:210px;outline:none;transition:.15s;}
+.oc-search input::placeholder{color:#9aa7bd;}
+.oc-search input:focus{border-color:#2f6fed;background:#fff;box-shadow:0 0 0 3px rgba(47,111,237,.12);}
+.oc-close{width:32px;height:32px;border-radius:9px;border:1px solid #e3ecf7;background:#fff;color:#8aa0c0;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+.oc-close:hover{background:#fee2e2;border-color:#fecaca;color:#ef4444;}
+.oc-close svg{width:14px;height:14px;}
+.oc-tabs{display:flex;gap:8px;padding:4px 24px 14px;flex-wrap:wrap;}
+.oc-tab{padding:7px 16px;border-radius:9px;border:1px solid #e3ecf7;background:#eef3fb;color:#5b6b84;font:inherit;font-size:12px;font-weight:700;cursor:pointer;transition:.14s;display:flex;align-items:center;gap:6px;}
+.oc-tab svg{width:13px;height:13px;}
+.oc-tab:hover{border-color:#c9d8ef;color:#2f6fed;}
+.oc-tab.on{background:#2f6fed;border-color:#2f6fed;color:#fff;box-shadow:0 4px 12px rgba(47,111,237,.3);}
+.oc-body{flex:1;display:flex;min-height:0;}
+.oc-scroll{flex:1;overflow-y:auto;padding:6px 24px 24px;}
+.oc-scroll::-webkit-scrollbar{width:9px;}
+.oc-scroll::-webkit-scrollbar-thumb{background:#c9d8ef;border-radius:5px;}
+.oc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:16px;}
+.oc-card{background:linear-gradient(180deg,#fff,#f2f7ff);border:1px solid #e6eef8;border-radius:14px;overflow:hidden;cursor:pointer;position:relative;display:flex;flex-direction:column;min-height:150px;transition:transform .12s ease,box-shadow .12s ease;}
+.oc-card:hover{transform:translateY(-2px);box-shadow:0 12px 28px rgba(47,111,237,.16);}
+.oc-dot{position:absolute;top:10px;right:10px;width:9px;height:9px;border-radius:50%;background:#c3cede;}
+.oc-card.on .oc-dot{background:#2f6fed;box-shadow:0 0 8px rgba(47,111,237,.6);}
+.oc-card-icon{flex:1;display:flex;align-items:center;justify-content:center;padding:26px 12px 14px;}
+.oc-card-icon svg{width:46px;height:46px;color:#3b4a5f;stroke-width:1.4;}
+.oc-card.on .oc-card-icon svg{color:#2f6fed;}
+.oc-band{background:#fff;border-top:1px solid #e6eef8;color:#334155;font-size:12.5px;font-weight:700;text-align:center;padding:10px 8px;display:flex;align-items:center;justify-content:center;gap:8px;}
+.oc-card.on .oc-band{background:#2f6fed;border-top-color:#2f6fed;color:#fff;}
+.oc-band .oc-gear{width:22px;height:22px;border-radius:6px;border:none;background:rgba(255,255,255,.18);color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+.oc-card:not(.on) .oc-band .oc-gear{background:#eef3fb;color:#5b6b84;}
+.oc-band .oc-gear svg{width:13px;height:13px;}
+.oc-empty{grid-column:1/-1;text-align:center;padding:50px;color:#9aa7bd;font-size:13px;}
+.oc-detail{width:0;overflow:hidden;background:#f7fafd;border-left:1px solid #e6eef8;transition:width .18s cubic-bezier(.4,0,.2,1);display:flex;flex-direction:column;flex-shrink:0;}
+.oc-detail.open{width:380px;}
+.oc-detail-head{padding:16px 18px;border-bottom:1px solid #e6eef8;display:flex;align-items:center;gap:10px;}
+.oc-detail-head h3{margin:0;font-size:14px;font-weight:800;color:#1f2937;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.oc-detail-head p{margin:2px 0 0;font-size:11px;color:#9aa7bd;}
+.oc-detail-close{width:26px;height:26px;border-radius:7px;border:1px solid #e3ecf7;background:#fff;color:#8aa0c0;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+.oc-detail-close:hover{background:#fee2e2;border-color:#fecaca;color:#ef4444;}
+.oc-detail-close svg{width:12px;height:12px;}
+.oc-detail-body{flex:1;overflow-y:auto;padding:12px 18px 24px;}
+.oc-row{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid #eef3fb;font-size:12.5px;}
+.oc-row:last-child{border-bottom:none;}
+.oc-row label{min-width:120px;color:#5b6b84;font-weight:600;}
+.oc-row input[type=range]{flex:1;accent-color:#2f6fed;}
+.oc-row input[type=color]{width:38px;height:28px;border:1px solid #dfe8f5;border-radius:7px;background:#fff;cursor:pointer;padding:2px;margin-left:auto;}
+.oc-row input[type=text],.oc-row select{flex:1;background:#fff;color:#334155;border:1px solid #dfe8f5;border-radius:8px;padding:7px 10px;font:inherit;font-size:12px;outline:none;}
+.oc-row input[type=text]:focus,.oc-row select:focus{border-color:#2f6fed;box-shadow:0 0 0 3px rgba(47,111,237,.1);}
+.oc-val{min-width:42px;text-align:right;font-size:12px;color:#2f6fed;font-weight:700;font-variant-numeric:tabular-nums;}
+.oc-toggle{width:38px;height:21px;border-radius:11px;border:none;cursor:pointer;position:relative;background:#d3dcea;flex-shrink:0;margin-left:auto;transition:background .15s;}
+.oc-toggle::after{content:'';position:absolute;top:50%;left:2px;transform:translateY(-50%);width:17px;height:17px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.2);transition:left .15s;}
+.oc-toggle.on{background:#22c55e;}
+.oc-toggle.on::after{left:calc(100% - 19px);}
+.oc-btn{background:#2f6fed;color:#fff;border:none;padding:8px 14px;border-radius:8px;font:inherit;font-size:12px;font-weight:700;cursor:pointer;transition:.14s;}
+.oc-btn:hover{background:#2563eb;}
+.oc-btn.secondary{background:#eef3fb;color:#5b6b84;border:1px solid #dfe8f5;}
+.oc-btn.secondary:hover{background:#e2ebf9;color:#2f6fed;}
+.oc-btn.danger{background:#fee2e2;color:#dc2626;border:1px solid #fecaca;}
+.oc-btn.danger:hover{background:#fecaca;}
+.oc-key{min-width:120px;padding:7px 12px;border-radius:8px;cursor:pointer;font:inherit;font-size:12px;font-weight:700;background:#fff;color:#334155;border:1px solid #dfe8f5;margin-left:auto;}
+.oc-key:hover{border-color:#2f6fed;color:#2f6fed;}
+.oc-sec-title{font-size:10px;font-weight:800;letter-spacing:.14em;color:#9aa7bd;text-transform:uppercase;margin:16px 0 6px;}
+.oc-info{padding:12px 14px;border-radius:10px;background:#eef3fb;border:1px solid #dfe8f5;font-size:12px;line-height:1.7;color:#5b6b84;}
+.oc-info b{color:#2f6fed;}
+.oc-plist{max-height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;}
+.oc-pitem{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;font-size:12px;color:#5b6b84;background:#fff;border:1px solid #eef3fb;cursor:pointer;}
+.oc-pitem.on{background:#e9f0fb;border-color:#c9d8ef;color:#2f6fed;font-weight:700;}
+.oc-pitem .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.oc-pitem .del{width:22px;height:22px;border-radius:6px;border:none;background:#fee2e2;color:#dc2626;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+.oc-pitem .del svg{width:11px;height:11px;}
+`;
+function ocEnsureCss(){ if(document.getElementById('ac-oc-style'))return; const s=ce('style'); s.id='ac-oc-style'; s.textContent=OC_CSS; document.head.appendChild(s); }
+
+const OC_CATS = [
+  { id:'all', label:'All mods' },
+  { id:'HUD', label:'HUD', icon:'svg:gauge' },
+  { id:'Gameplay', label:'Gameplay', icon:'svg:crosshair' },
+  { id:'Visual', label:'Visual', icon:'svg:sparkles' },
+  { id:'Performance', label:'Performance', icon:'svg:lightning' },
+  { id:'Controls', label:'Controls', icon:'svg:keyboard' }
+];
+const OC_NAVS = [
+  { id:'edit', label:'Edit HUD', icon:'svg:pencil' },
+  { id:'search', label:'Global Search', icon:'svg:search' }
+];
+const OC_NAVS2 = [
+  { id:'mods', label:'Mods', icon:'svg:grid' },
+  { id:'profiles', label:'Profiles', icon:'svg:heart' },
+  { id:'keybinds', label:'Keybinds', icon:'svg:keyboard' }
+];
+const OC_NAVS3 = [
+  { id:'themes', label:'Themes', icon:'svg:palette' },
+  { id:'prefs', label:'Preferences', icon:'svg:gear' }
+];
+const OC_NAVS4 = [
+  { id:'changelog', label:'Changelog', icon:'svg:code' },
+  { id:'feedback', label:'Feedback', icon:'svg:bell', beta:true }
+];
+
+let ov = null, open = false, ocNav = 'mods', ocCat = 'all', ocSearch = '', ocSelected = null, savedScroll = 0;
+let ocHist = ['mods'], ocHistIdx = 0;
+const ocProfile = { name:null, avatar:null, tried:0, fetching:false };
+
+function ocIcon(m){
+  if(m.icon && m.icon.startsWith('svg:')) return ICONS[m.icon.slice(4)] || ICONS.grid;
+  if(m.icon && (m.icon.startsWith('http')||m.icon.startsWith('data:'))) return '<img src="'+m.icon+'" alt="" style="width:46px;height:46px;object-fit:contain;">';
+  return ICONS.grid;
+}
+function ocNavBtn(n, side){
+  const b = ce('button','oc-nav-btn'+(ocNav===n.id?' on':''),side);
+  b.innerHTML = (ICONS[n.icon.slice(4)]||'') + '<span>'+n.label+'</span>' + (n.beta?'<span class="oc-beta">BETA</span>':'');
+  b.onclick = () => ocGo(n.id);
+  return b;
+}
+function ocGo(id){
+  if(id==='edit'){ Editor.open(); return; }
+  if(id==='search'){ ocNav='mods'; ocHist=ocHist.slice(0,ocHistIdx+1); ocHist.push('mods'); ocHistIdx=ocHist.length-1; draw(); const i=ov&&ov.querySelector('.oc-search input'); if(i){i.focus();} return; }
+  if(id==='feedback'){ ocFeedback(); return; }
+  ocNav=id; ocSelected=null;
+  ocHist=ocHist.slice(0,ocHistIdx+1); ocHist.push(id); ocHistIdx=ocHist.length-1;
+  draw();
+}
+function ocBack(){ if(ocHistIdx>0){ ocHistIdx--; ocNav=ocHist[ocHistIdx]; ocSelected=null; draw(); } }
+function ocFwd(){ if(ocHistIdx<ocHist.length-1){ ocHistIdx++; ocNav=ocHist[ocHistIdx]; ocSelected=null; draw(); } }
+
+/* ---- profile ---- */
+function ocReadName(){
+  try{
+    const app=document.querySelector('#app')&&document.querySelector('#app').__vue_app__;
+    if(app){
+      const prov=(app._vnode&&app._vnode.component&&app._vnode.component.appContext&&app._vnode.component.appContext.provides)||(app._context&&app._context.provides);
+      if(prov){
+        const sym=Object.getOwnPropertySymbols(prov).find(s=>prov[s]&&prov[s]._s);
+        if(sym){
+          const st=prov[sym]._s.get('userState');
+          const u=st&&st.user;
+          if(u&&u.name) return u.name;
         }
-        Mods.applyAll();
-        HUD.syncAll();
-        try { Config.flush(); } catch (_) {}
-        draw();
-      };
-    });
-    const foot = ce('div', 'ac-side-foot', side);
-    const sb = ce('button', 'ac-side-btn', foot);
-    sb.textContent = 'SAVE AS NEW PROFILE';
-    sb.onclick = () => {
-      const n = prompt('New profile name:', 'Custom');
-      if (!n) return;
-      const tr = n.trim();
-      if (!tr) { alert('Name cannot be empty'); return; }
-      if (Config.get('profiles.' + tr) != null) {
-        Confirm.open({
-          title: 'Overwrite profile',
-          message: 'A profile named "' + tr + '" already exists. Overwrite?',
-          okText: 'Overwrite', danger: true,
-          onOk: () => {
-            Config.set('profiles.' + tr, { mods: clone(Config.get('mods', {})), hud: clone(Config.get('hud', {})) });
-            Config.set('core.profile', tr);
-            try { Config.flush(); } catch (_) {}
-            draw();
-          }
-        });
-        return;
       }
-      Config.set('profiles.' + tr, { mods: clone(Config.get('mods', {})), hud: clone(Config.get('hud', {})) });
-      Config.set('core.profile', tr);
-      try { Config.flush(); } catch (_) {}
+    }
+  }catch(_){}
+  try{ const w=Game.world(); if(w&&w.player&&w.player.name) return w.player.name; }catch(_){}
+  return null;
+}
+async function ocFetchAvatar(name){
+  if(ocProfile.fetching||ocProfile.avatar) return;
+  ocProfile.fetching=true;
+  try{
+    const r=await fetch('https://api.minefun.io/v1/users/profile',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    const j=await r.json();
+    const url=j.avatar||j.skin||j.image||j.url||(j.user&&(j.user.avatar||j.user.skin))||null;
+    if(url) ocProfile.avatar=url;
+  }catch(e){ console.warn('[Profile] avatar fetch failed:',e); }
+  ocProfile.fetching=false;
+  ocUpdateMe();
+}
+function ocUpdateMe(){
+  if(!ov) return;
+  const box=ov.querySelector('.oc-me'); if(!box) return;
+  const av=box.querySelector('.oc-me-av'), nm=box.querySelector('.oc-me-name');
+  if(nm) nm.textContent=ocProfile.name||'Loading…';
+  if(av){
+    if(ocProfile.avatar){ av.innerHTML='<img src="'+ocProfile.avatar+'" alt="" onerror="this.remove()">'; }
+    else{ av.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>'; }
+  }
+}
+if(!window.__ocProfilePoll){
+  window.__ocProfilePoll=setInterval(()=>{
+    if(ocProfile.name){ if(ocProfile.name&&!ocProfile.avatar&&!ocProfile.fetching) ocFetchAvatar(ocProfile.name); return; }
+    ocProfile.tried++;
+    const n=ocReadName();
+    if(n){ ocProfile.name=n; ocUpdateMe(); ocFetchAvatar(n); }
+    if(ocProfile.tried>300){ clearInterval(window.__ocProfilePoll); window.__ocProfilePoll=null; }
+  },1000);
+}
+function ocFeedback(){
+  Confirm.open({ title:'Feedback', message:'AeroClient へのフィードバックは、クライアント配布元のチャンネルまでお寄せください。（本GUIには送信機能はありません）', okText:'OK' });
+}
+
+/* ---- generic settings renderer (oc style) ---- */
+function ocSetting(box,label,ctrl){
+  const row=ce('div','oc-row',box);
+  const l=ce('label','',row); l.textContent=label;
+  row.appendChild(ctrl);
+  return row;
+}
+function ocToggleBtn(get,set){
+  const b=ce('button','oc-toggle'+(get()?' on':''));
+  b.onclick=()=>{ const v=!get(); set(v); b.classList.toggle('on',v); };
+  return b;
+}
+function ocSlider(s,modId){
+  const r=ce('input'); r.type='range'; r.min=s.min; r.max=s.max; r.step=s.step||1;
+  const v=Mods.gs(modId,s.id,s.default); r.value=v;
+  const vl=ce('span','oc-val'); vl.textContent=typeof v==='number'?(s.step<1?(+v).toFixed(2):v):v;
+  r.oninput=()=>{ const nv=parseFloat(r.value); vl.textContent=s.step<1?nv.toFixed(2):nv; Mods.ss(modId,s.id,nv); };
+  const wrap=ce('div'); wrap.style.cssText='flex:1;display:flex;align-items:center;gap:8px;';
+  wrap.appendChild(r); wrap.appendChild(vl);
+  return wrap;
+}
+function ocDropdown(s,modId){
+  const sel=ce('select');
+  const v=Mods.gs(modId,s.id,s.default);
+  s.options.forEach(o=>{ const op=ce('option','',sel); op.value=o.value; op.textContent=o.label; if(v==o.value) op.selected=true; });
+  sel.onchange=()=>{ Mods.ss(modId,s.id, typeof s.options[0].value==='number'?Number(sel.value):sel.value); };
+  return sel;
+}
+function ocText(s,modId){
+  const i=ce('input'); i.type='text'; i.value=Mods.gs(modId,s.id,s.default)||'';
+  i.oninput=()=>Mods.ss(modId,s.id,i.value);
+  return i;
+}
+function ocColor(s,modId){
+  const i=ce('input'); i.type='color'; i.value=Mods.gs(modId,s.id,s.default)||'#ffffff';
+  i.oninput=()=>Mods.ss(modId,s.id,i.value);
+  return i;
+}
+function ocKeyBind(modId,sid,cur){
+  const b=ce('button','oc-key'); b.textContent=pk(cur||'None');
+  b.onclick=()=>{
+    b.textContent='...';
+    const h=e=>{ e.preventDefault(); e.stopPropagation(); document.removeEventListener('keydown',h,true); Mods.ss(modId,sid,e.code); b.textContent=pk(e.code); };
+    document.addEventListener('keydown',h,true);
+  };
+  return b;
+}
+function ocModSettings(box,m){
+  (m.settings||[]).forEach(s=>{
+    if(s.type==='custom') return;
+    if(s.type==='toggle') ocSetting(box,s.label,ocToggleBtn(()=>!!Mods.gs(m.id,s.id,s.default),v=>Mods.ss(m.id,s.id,v)));
+    else if(s.type==='slider') ocSetting(box,s.label,ocSlider(s,m.id));
+    else if(s.type==='dropdown') ocSetting(box,s.label,ocDropdown(s,m.id));
+    else if(s.type==='color') ocSetting(box,s.label,ocColor(s,m.id));
+    else if(s.type==='keybind') ocSetting(box,s.label,ocKeyBind(m.id,s.id,Mods.gs(m.id,s.id,s.default)));
+    else if(s.type==='text') ocSetting(box,s.label,ocText(s,m.id));
+    else if(s.type==='button'){
+      const b=ce('button','oc-btn'); b.textContent=s.buttonText||'Open';
+      b.onclick=()=>{
+        const mm=Mods.get(m.id);
+        if(s.id==='__editNormal') mm._openEditor('normal');
+        else if(s.id==='__editTarget') mm._openEditor('target');
+        else if(mm&&mm._btnActions&&typeof mm._btnActions[s.id]==='function') mm._btnActions[s.id]();
+      };
+      ocSetting(box,s.label,b);
+    }
+  });
+  const hudEntry=HUD.list().find(e=>e.modId===m.id);
+  if(hudEntry){
+    const t=ce('div','oc-sec-title',box); t.textContent='RESET';
+    const b=ce('button','oc-btn secondary'); b.textContent='Reset HUD Position';
+    b.onclick=()=>{ HUD.resetPos(hudEntry.id); draw(); };
+    ocSetting(box,'HUD position',b);
+  }
+}
+
+/* ---- pages ---- */
+function ocModsPage(main){
+  const head=ce('div','oc-head',main);
+  const bk=ce('button','oc-arrow',head); bk.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>'; bk.disabled=ocHistIdx<=0; bk.onclick=ocBack;
+  const fw=ce('button','oc-arrow',head); fw.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>'; fw.disabled=ocHistIdx>=ocHist.length-1; fw.onclick=ocFwd;
+  ce('div','oc-title',head).textContent='Mods';
+  ce('div','oc-spacer',head);
+  const sbx=ce('div','oc-search',head); sbx.innerHTML=ICONS.search;
+  const si=ce('input','',sbx); si.placeholder='Search mods...'; si.value=ocSearch;
+  si.oninput=()=>{ ocSearch=si.value; renderGrid(); };
+  const cb=ce('button','oc-close',head); cb.innerHTML=ICONS.x; cb.onclick=close_;
+  const tabs=ce('div','oc-tabs',main);
+  OC_CATS.forEach(c=>{
+    const b=ce('button','oc-tab'+(c.id===ocCat?' on':''),tabs);
+    b.innerHTML=(c.icon?(ICONS[c.icon.slice(4)]||''):'')+'<span>'+c.label+'</span>';
+    b.onclick=()=>{ ocCat=c.id; draw(); };
+  });
+  const body=ce('div','oc-body',main);
+  const scroll=ce('div','oc-scroll',body);
+  const grid=ce('div','oc-grid',scroll);
+  grid.addEventListener('scroll',()=>{ savedScroll=grid.scrollTop; },{passive:true});
+  window.__ocRenderGrid=()=>{
+    grid.innerHTML='';
+    let list=ocCat==='all'?Mods.all():Mods.cat(ocCat);
+    if(ocSearch){ const s=ocSearch.toLowerCase(); list=list.filter(m=>m.name.toLowerCase().includes(s)||(m.description||'').toLowerCase().includes(s)); }
+    if(!list.length){ const e=ce('div','oc-empty',grid); e.textContent='No matching mods.'; return; }
+    list.forEach(m=>{
+      const en=Mods.on(m.id);
+      const c=ce('div','oc-card'+(en?' on':''),grid);
+      const dot=ce('div','oc-dot',c);
+      const ia=ce('div','oc-card-icon',c); ia.innerHTML=ocIcon(m);
+      const band=ce('div','oc-band',c);
+      const nm=ce('span','',band); nm.textContent=m.name;
+      const g=ce('button','oc-gear',band); g.innerHTML=ICONS.gear;
+      g.onclick=e=>{ e.stopPropagation(); ocSelected=m; draw(); };
+      c.onclick=()=>{ Mods.toggle(m.id); const n=Mods.on(m.id); c.classList.toggle('on',n); band.style.background=''; };
+    });
+    grid.scrollTop=savedScroll;
+  };
+  const renderGrid=window.__ocRenderGrid;
+  renderGrid();
+  const det=ce('div','oc-detail'+(ocSelected?' open':''),body);
+  if(ocSelected){
+    const m=ocSelected;
+    const dh=ce('div','oc-detail-head',det);
+    const t=ce('div','',dh); t.style.flex='1';
+    const h3=ce('h3','',t); h3.textContent=m.name;
+    const p=ce('p','',t); p.textContent=m.description||'';
+    const x=ce('button','oc-detail-close',dh); x.innerHTML=ICONS.x; x.onclick=()=>{ ocSelected=null; draw(); };
+    const db=ce('div','oc-detail-body',det);
+    if(m.id==='mp3') ocMp3Page(db);
+    else if(m.id==='texturepack') ocTexturePage(db);
+    else ocModSettings(db,m);
+  }
+}
+function ocProfilesPage(main){
+  const head=ce('div','oc-head',main);
+  const bk=ce('button','oc-arrow',head); bk.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>'; bk.disabled=ocHistIdx<=0; bk.onclick=ocBack;
+  ce('div','oc-title',head).textContent='Profiles';
+  ce('div','oc-spacer',head);
+  const cb=ce('button','oc-close',head); cb.innerHTML=ICONS.x; cb.onclick=close_;
+  const scroll=ce('div','oc-scroll',ce('div','oc-body',main));
+  const active=Config.get('core.profile','Default');
+  const profs=Object.keys(Config.get('profiles',{})||{});
+  if(!profs.length){ profs.push('Default'); Config.set('profiles.Default',null); }
+  if(profs.indexOf('Default')<0) profs.unshift('Default');
+  profs.forEach(name=>{
+    const row=ce('div','oc-row',scroll);
+    row.style.cssText='background:#fff;border:1px solid #e6eef8;border-radius:10px;padding:10px 14px;margin-bottom:8px;'+(name===active?'border-color:#2f6fed;box-shadow:0 4px 14px rgba(47,111,237,.15);':'');
+    const l=ce('label','',row); l.textContent=name; l.style.color=name===active?'#2f6fed':'#334155';
+    const use=ce('button','oc-btn',row); use.textContent=name===active?'ACTIVE':'Use';
+    use.onclick=()=>{
+      const cur=Config.get('core.profile','Default');
+      if(cur!==name) Config.set('profiles.'+cur,{mods:clone(Config.get('mods',{})),hud:clone(Config.get('hud',{}))});
+      Config.set('core.profile',name);
+      const lo=Config.get('profiles.'+name);
+      if(lo){ if(lo.mods) Config.set('mods',clone(lo.mods)); if(lo.hud) Config.set('hud',clone(lo.hud)); }
+      Mods.applyAll(); HUD.syncAll(); try{Config.flush();}catch(_){}
       draw();
     };
-    const eb = ce('button', 'ac-side-btn primary', foot);
-    eb.textContent = 'EDIT HUD LAYOUT';
-    eb.onclick = () => { close_(); setTimeout(() => Editor.open(), 150); };
-  }
-  async function renderPlugins(main) {
-    main.innerHTML = '';
-    const w = ce('div', '', main);
-    w.style.cssText = 'padding:20px;overflow-y:auto;flex:1;';
-    const head = ce('div', '', w);
-    head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;';
-    const h = ce('h3', '', head);
-    h.style.cssText = 'font-size:14px;font-weight:700;color:#fff;margin:0;';
-    h.textContent = 'Plugins';
-    const addBtn = ce('button', 'ac-btn', head);
-    addBtn.innerHTML = ICONS.code + ' Install Plugin';
-    addBtn.onclick = () => openPluginInstaller();
-    const info = ce('div', '', w);
-    info.style.cssText = 'padding:12px;border-radius:8px;background:rgba(168,120,255,.08);border:1px solid rgba(168,120,255,.2);font-size:11.5px;color:#c4c7cf;margin-bottom:16px;line-height:1.6;';
-    info.innerHTML = '<b style="color:#c4b5fd;">Plugin API</b><br>Plugins call <code style="color:#93c5fd;">AeroClient.Mods.reg({...})</code>. Stored in IndexedDB (<code>ac-plugins-db</code>) and auto-run on each load. Only install code you trust.';
-    let list = [];
-    try { list = await Plugins.list(); } catch (_) { list = []; }
-    if (!list.length) {
-      const e = ce('div', '', w);
-      e.style.cssText = 'text-align:center;padding:40px 20px;color:#555962;font-size:13px;';
-      e.textContent = 'No plugins installed.';
-      return;
+    const ed=ce('button','oc-btn secondary',row); ed.textContent='Rename';
+    ed.onclick=()=>{ const nn=prompt('Rename "'+name+'" to:',name); if(!nn||nn===name)return; const tr=nn.trim(); if(!tr)return; if(tr!==name&&Config.get('profiles.'+tr)!=null){alert('Already exists');return;} const all=Config.get('profiles',{}); all[tr]=all[name]; delete all[name]; Config.set('profiles',all); if(Config.get('core.profile')===name)Config.set('core.profile',tr); draw(); };
+    if(name!=='Default'){
+      const del=ce('button','oc-btn danger',row); del.textContent='Delete';
+      del.onclick=()=>{ Confirm.open({ title:'Delete profile', message:'Delete profile "'+name+'"?', okText:'Delete', danger:true, onOk:()=>{ const all=Config.get('profiles',{}); delete all[name]; Config.set('profiles',all); if(Config.get('core.profile')===name){ Config.set('core.profile','Default'); const df=Config.get('profiles.Default'); if(df&&df.mods)Config.set('mods',clone(df.mods)); if(df&&df.hud)Config.set('hud',clone(df.hud)); Mods.applyAll(); HUD.syncAll(); } draw(); } }); };
     }
-    list.forEach(p => {
-      const row = ce('div', 'ac-plugin-row', w);
-      const info2 = ce('div', 'info', row);
-      const n = ce('div', 'name', info2); n.textContent = p.name || p.id;
-      const m = ce('div', 'meta', info2);
-      m.textContent = p.id + ' · v' + (p.version || '1.0.0') + (p.author ? ' · ' + p.author : '');
-      if (p.description) { const d = ce('div', 'desc', info2); d.textContent = p.description; }
-      const isLoaded = !!Mods.get(p.id);
-      const s = ce('div', 'status ' + (isLoaded ? 'ok' : 'err'), row);
-      s.textContent = isLoaded ? 'LOADED' : 'FAILED';
-      const act = ce('div', 'actions', row);
-      const reload = ce('button', 'ac-btn secondary', act);
-      reload.textContent = 'Reload';
-      reload.onclick = async () => {
-        try { Mods.unreg(p.id); } catch (_) {}
-        const r = await Plugins.install({ id: p.id, name: p.name, author: p.author, version: p.version, description: p.description }, p.code);
-        if (r.ok) { const mm = Mods.get(p.id); if (mm && !mm._r) Mods.bootMod(mm); }
-        draw();
-      };
-      const rem = ce('button', 'ac-btn danger', act);
-      rem.innerHTML = ICONS.trash;
-      rem.onclick = () => {
-        Confirm.open({
-          title: 'Remove plugin',
-          message: 'Remove plugin "' + p.name + '"? It will be unloaded immediately.',
-          okText: 'Remove', danger: true,
-          onOk: async () => { await Plugins.uninstall(p.id); draw(); }
-        });
-      };
+  });
+  const save=ce('button','oc-btn',scroll); save.textContent='Save current as new profile'; save.style.marginTop='8px';
+  save.onclick=()=>{ const n=prompt('New profile name:','Custom'); if(!n)return; const tr=n.trim(); if(!tr)return; if(Config.get('profiles.'+tr)!=null){ Confirm.open({ title:'Overwrite profile', message:'Profile "'+tr+'" exists. Overwrite?', okText:'Overwrite', danger:true, onOk:()=>{ Config.set('profiles.'+tr,{mods:clone(Config.get('mods',{})),hud:clone(Config.get('hud',{}))}); Config.set('core.profile',tr); try{Config.flush();}catch(_){} draw(); } }); return; } Config.set('profiles.'+tr,{mods:clone(Config.get('mods',{})),hud:clone(Config.get('hud',{}))}); Config.set('core.profile',tr); try{Config.flush();}catch(_){} draw(); };
+}
+function ocKeybindsPage(main){
+  const head=ce('div','oc-head',main);
+  const bk=ce('button','oc-arrow',head); bk.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>'; bk.disabled=ocHistIdx<=0; bk.onclick=ocBack;
+  ce('div','oc-title',head).textContent='Keybinds';
+  ce('div','oc-spacer',head);
+  const cb=ce('button','oc-close',head); cb.innerHTML=ICONS.x; cb.onclick=close_;
+  const scroll=ce('div','oc-scroll',ce('div','oc-body',main));
+
+  const t1=ce('div','oc-sec-title',scroll); t1.textContent='MOD HOTKEYS';
+  const info=ce('div','oc-info',scroll);
+  info.innerHTML='各MODが持つキーバインド設定を一覧化しています。クリック→キー押下で再設定できます。';
+  Mods.all().forEach(m=>{
+    (m.settings||[]).forEach(s=>{
+      if(s.type!=='keybind') return;
+      const row=ce('div','oc-row',scroll);
+      const l=ce('label','',row); l.textContent=m.name+' — '+(s.label||s.id);
+      row.appendChild(ocKeyBind(m.id,s.id,Mods.gs(m.id,s.id,s.default)));
     });
-  }
-  function openPluginInstaller() {
-    const mask = ce('div', 'ac-modal-mask');
-    document.body.appendChild(mask);
-    mask.onclick = e => { if (e.target === mask) close(); };
-    const box = ce('div', 'ac-modal wide', mask);
-    const cb = ce('button', 'ac-modal-close', box); cb.textContent = '✕'; cb.onclick = () => close();
-    const h = ce('h3', '', box); h.textContent = 'Install Plugin';
-    const sub = ce('div', 'sub', box);
-    sub.textContent = 'Paste plugin code below. It will be stored in IndexedDB and executed on every page load.';
-    const row1 = ce('div', 'ac-setting', box);
-    const l1 = ce('label', '', row1); l1.textContent = 'Plugin ID';
-    const idInp = ce('input', '', row1); idInp.type = 'text'; idInp.placeholder = 'my-custom-mod';
-    const row2 = ce('div', 'ac-setting', box);
-    const l2 = ce('label', '', row2); l2.textContent = 'Display name';
-    const nameInp = ce('input', '', row2); nameInp.type = 'text'; nameInp.placeholder = 'My Custom Mod';
-    const row3 = ce('div', 'ac-setting', box);
-    const l3 = ce('label', '', row3); l3.textContent = 'Author (optional)';
-    const authInp = ce('input', '', row3); authInp.type = 'text'; authInp.placeholder = 'your name';
-    const row4 = ce('div', 'ac-setting', box);
-    const l4 = ce('label', '', row4); l4.textContent = 'Version';
-    const vInp = ce('input', '', row4); vInp.type = 'text'; vInp.placeholder = '1.0.0'; vInp.value = '1.0.0';
-    const row5 = ce('div', 'ac-setting', box);
-    const l5 = ce('label', '', row5); l5.textContent = 'Description';
-    const dInp = ce('input', '', row5); dInp.type = 'text'; dInp.placeholder = 'Short description';
-    const ttl = ce('div', 'ac-section-title', box); ttl.textContent = 'CODE';
-    const codeArea = ce('textarea', '', box);
-    codeArea.placeholder = '// AeroClient.Mods.reg({ id, name, category, icon, description, defaultEnabled, settings, init, apply, destroy })';
-    codeArea.style.cssText = 'width:100%;min-height:220px;background:#0f0f11;color:#e6e9ef;border:1px solid rgba(255,255,255,.08);border-radius:6px;padding:10px;font:inherit;font-size:11.5px;font-family:ui-monospace,Menlo,Consolas,monospace;line-height:1.5;resize:vertical;box-sizing:border-box;';
-    const btns = ce('div', '', box);
-    btns.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:16px;';
-    const cancel = ce('button', 'ac-btn secondary', btns); cancel.textContent = 'Cancel'; cancel.onclick = () => close();
-    const install = ce('button', 'ac-btn', btns); install.textContent = 'Install';
-    install.onclick = () => {
-      const id = idInp.value.trim();
-      const name = nameInp.value.trim() || id;
-      const code = codeArea.value.trim();
-      if (!id || !/^[a-z0-9_\-]+$/i.test(id)) { alert('Plugin ID must be alphanumeric, using only - and _'); return; }
-      if (!code) { alert('Code is required'); return; }
-      Confirm.open({
-        title: 'Install plugin',
-        message: 'Plugin code will be executed immediately and on every future load. Only install code you trust. Continue?',
-        okText: 'Install', danger: true,
-        onOk: async () => {
-          const meta = { id, name, author: authInp.value.trim(), version: vInp.value.trim() || '1.0.0', description: dInp.value.trim() };
-          const r = await Plugins.install(meta, code);
-          if (!r.ok) { alert('Plugin failed to load: ' + r.error); return; }
-          const m = Mods.get(id);
-          if (m && !m._r) Mods.bootMod(m);
-          close(); draw();
-        }
-      });
+  });
+
+  const t2=ce('div','oc-sec-title',scroll); t2.textContent='GAME KEY REMAP (Keybinds MOD)';
+  const map=Mods.gs('keybinds','mappings',{})||{};
+  const rev={}; Object.entries(map).forEach(([k,v])=>{ rev[v]=k; });
+  KEYBIND_ACTIONS.slice().sort((a,b)=>a.label.localeCompare(b.label)).forEach(act=>{
+    const row=ce('div','oc-row',scroll);
+    const l=ce('label','',row); l.textContent=act.label;
+    const inp=ce('input','',row); inp.type='text'; inp.placeholder='key'; inp.value=rev[act.id]||'';
+    inp.oninput=()=>{
+      const nk=inp.value.trim().toLowerCase();
+      const m=clone(Mods.gs('keybinds','mappings',{})||{});
+      Object.entries(m).forEach(([k,v])=>{ if(v===act.id) delete m[k]; });
+      if(nk){ if(m[nk]) delete m[nk]; m[nk]=act.id; }
+      Config.set('mods.keybinds.mappings',m);
     };
-    function close() { mask.remove(); }
-  }
- function draw() {
-    // If the previously selected mod was unregistered (plugin removed, etc.),
-    // drop it so the detail panel doesn't try to render a dead object.
-    if (selectedMod && Mods.get(selectedMod.id) !== selectedMod) selectedMod = null;
-    if (!ov) { ov = ce('div', 'ac-overlay'); document.body.appendChild(ov); }
-    ov.innerHTML = '';
-    ov.onclick = e => { if (e.target === ov) close_(); };
-    const win = ce('div', 'ac-window', ov);
-    const head = ce('div', 'ac-head', win);
-    const brand = ce('div', 'ac-brand', head);
-    brand.innerHTML = ICONS.logo + '<span>AEROCLIENT</span>';
-    const nav = ce('div', 'ac-nav', head);
-    [{ id: 'mods', l: 'MODS' }, { id: 'plugins', l: 'PLUGINS' }, { id: 'settings', l: 'SETTINGS' }, { id: 'about', l: 'ABOUT' }].forEach(n => {
-      const b = ce('button', 'ac-nav-btn' + (currentNav === n.id ? ' on' : ''), nav);
-      b.textContent = n.l;
-      b.onclick = () => { currentNav = n.id; draw(); };
+  });
+}
+function ocThemesPage(main){
+  const head=ce('div','oc-head',main);
+  const bk=ce('button','oc-arrow',head); bk.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>'; bk.disabled=ocHistIdx<=0; bk.onclick=ocBack;
+  ce('div','oc-title',head).textContent='Themes';
+  ce('div','oc-spacer',head);
+  const cb=ce('button','oc-close',head); cb.innerHTML=ICONS.x; cb.onclick=close_;
+  const scroll=ce('div','oc-scroll',ce('div','oc-body',main));
+  const info=ce('div','oc-info',scroll);
+  info.innerHTML='GUI全体のスキンを選択します。各MOD固有のテーマ（Speedometer / KeyStroke など）は、そのMODの設定画面から変更してください。';
+  ocSetting(scroll,'GUI Theme',ocDropdown({ id:'theme', type:'dropdown', options:[{value:'default',label:'Default'},{value:'aero',label:'Aero'},{value:'moon',label:'Moon'}], default:'aero' },'guittheme'));
+}
+function ocPrefsPage(main){
+  const head=ce('div','oc-head',main);
+  const bk=ce('button','oc-arrow',head); bk.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>'; bk.disabled=ocHistIdx<=0; bk.onclick=ocBack;
+  ce('div','oc-title',head).textContent='Preferences';
+  ce('div','oc-spacer',head);
+  const cb=ce('button','oc-close',head); cb.innerHTML=ICONS.x; cb.onclick=close_;
+  const scroll=ce('div','oc-scroll',ce('div','oc-body',main));
+
+  const b=ce('button','oc-key'); b.textContent=pk(Config.get('core.keybinds.gui.open','ShiftRight'));
+  b.onclick=()=>{ b.textContent='...'; const h=e=>{ e.preventDefault(); e.stopPropagation(); document.removeEventListener('keydown',h,true); Config.set('core.keybinds.gui.open',e.code); b.textContent=pk(e.code); }; document.addEventListener('keydown',h,true); };
+  ocSetting(scroll,'GUI open key',b);
+
+  const rb=ce('button','oc-btn danger'); rb.textContent='RESET ALL';
+  rb.onclick=()=>{ Confirm.open({ title:'Reset all settings', message:'Clear all mods, HUD positions, profiles, plugins, and MP3 files?', okText:'Reset', danger:true, onOk:()=>{ Config.reset(); PDB.clear().then(()=>IDB.clear()).then(()=>location.reload()); } }); };
+  ocSetting(scroll,'Reset all settings',rb);
+
+  const t=ce('div','oc-sec-title',scroll); t.textContent='PLUGINS';
+  const add=ce('button','oc-btn'); add.innerHTML=ICONS.code+' Install Plugin';
+  add.style.marginBottom='10px'; add.onclick=()=>openPluginInstaller();
+  scroll.appendChild(add);
+  (async()=>{
+    let list=[]; try{ list=await Plugins.list(); }catch(_){}
+    if(!list.length){ const e=ce('div','oc-info',scroll); e.textContent='No plugins installed.'; return; }
+    list.forEach(p=>{
+      const row=ce('div','oc-row',scroll);
+      const l=ce('label','',row); l.textContent=p.name||p.id;
+      const st=ce('span','oc-val',row); st.textContent=Mods.get(p.id)?'LOADED':'FAILED';
+      st.style.color=Mods.get(p.id)?'#22c55e':'#ef4444';
+      const rem=ce('button','oc-btn danger',row); rem.textContent='Remove';
+      rem.onclick=()=>{ Confirm.open({ title:'Remove plugin', message:'Remove "'+p.name+'"?', okText:'Remove', danger:true, onOk:async()=>{ await Plugins.uninstall(p.id); draw(); } }); };
     });
-    ce('div', 'ac-head-spacer', head);
-    const cb = ce('button', 'ac-close', head);
-    cb.innerHTML = ICONS.x;
-    cb.onclick = close_;
-    const body = ce('div', 'ac-body', win);
-    const side = ce('div', 'ac-side', body);
-    renderProfiles(side);
-    const main = ce('div', 'ac-main', body);
-    if (currentNav === 'plugins') { renderPlugins(main); }
-    else {
-      const fb = ce('div', 'ac-filter-bar', main);
-      CATS.forEach(c => {
-        const isFav = (c === 'favorites');
-        const b = ce('button', 'ac-filter' + (isFav ? ' fav' : '') + (c === cat ? ' on' : ''), fb);
-        b.textContent = isFav ? '★ FAVORITES' : c.toUpperCase();
-        b.onclick = () => { cat = c; draw(); };
-      });
-      ce('div', 'ac-filter-spacer', fb);
-      const sbx = ce('div', 'ac-search', fb);
-      sbx.innerHTML = ICONS.search;
-      const inp = ce('input', '', sbx);
-      inp.placeholder = 'Search...';
-      inp.value = search;
-      inp.oninput = () => { search = inp.value; renderGrid(grid); };
-      const grid = ce('div', 'ac-grid', main);
-      // Remember scroll position so reopening the GUI returns to the same spot.
-      grid.addEventListener('scroll', () => { savedScroll = grid.scrollTop; }, { passive: true });
-      if (currentNav === 'mods') {
-        renderGrid(grid);
-        grid.scrollTop = savedScroll;
-      } else if (currentNav === 'settings') {
-        grid.style.display = 'block'; grid.style.gridTemplateColumns = 'none';
-        renderInline(grid);
-        grid.scrollTop = savedScroll;
-      } else if (currentNav === 'about') {
-        grid.style.display = 'block'; grid.style.gridTemplateColumns = 'none';
-        renderAbout(grid);
-        grid.scrollTop = savedScroll;
-      }
-      const det = ce('div', 'ac-detail' + (selectedMod ? ' open' : ''), body);
-      if (selectedMod) renderDetail(det, selectedMod);
-    }
-  }
-  function renderInline(container) {
-    container.innerHTML = '';
-    const w = ce('div', '', container);
-    w.style.cssText = 'max-width:520px;';
-    const h = ce('h3', '', w);
-    h.style.cssText = 'font-size:14px;font-weight:700;color:#fff;margin:0 0 12px;';
-    h.textContent = 'AeroClient Settings';
-    renderCore(w);
-  }
-  function renderAbout(container) {
-    container.innerHTML = '';
-    const w = ce('div', '', container);
-    w.style.cssText = 'max-width:520px;padding:20px;';
-    w.innerHTML =
-      '<div style="font-size:18px;font-weight:800;color:#fff;margin-bottom:4px;">AeroClient v32.4.0</div>' +
-      '<div style="font-size:12px;color:#8a8d96;margin-bottom:20px;">MineFun.io Integrated Client — Beta</div>' +
-      '<div style="padding:14px;border-radius:8px;background:#232328;font-size:12px;line-height:1.9;color:#c4c7cf;">Mods: <b style="color:#93c5fd;">' + Mods.all().length + '</b><br>Open key: <b style="color:#93c5fd;">R-Shift</b> / F8<br><br><b>v32.4 changes:</b><br>· Canvas Resize Fix built into core<br>· Screenshot: HUD restore bug fixed (MP3 / Compass no longer stuck hidden)<br>· Keybind: removed Debug entry<br><br><b>v32.2 changes:</b><br>· Pixel Editor: cells paint under Aero/Moon themes<br>· Pixel Editor: red center crosshair guide<br>· Crosshair: smooth size slider (CSS transform)<br>· Stats: FPS/CPS/PING stay on one line<br>· Screenshot: guaranteed HUD restore<br><br><b>v32.1 changes:</b><br>· Block Outline: Celestar port (material color only)<br>· GUI Theme: dropdown (Default / Aero / Moon)<br><br><b>v31.2 changes:</b><br>· TNO Theme integrated as built-in MOD<br>· Every MOD now has a unique, intuitive icon<br><br><b>Storage:</b><br>· Settings → <code>ac.cfg.v29</code> (+ .bak)<br>· Plugins → <code>ac-plugins-db</code><br>· MP3 → <code>ac-db</code></div>';
-  }
+  })();
+}
+function ocChangelogPage(main){
+  const head=ce('div','oc-head',main);
+  const bk=ce('button','oc-arrow',head); bk.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>'; bk.disabled=ocHistIdx<=0; bk.onclick=ocBack;
+  ce('div','oc-title',head).textContent='Changelog';
+  ce('div','oc-spacer',head);
+  const cb=ce('button','oc-close',head); cb.innerHTML=ICONS.x; cb.onclick=close_;
+  const scroll=ce('div','oc-scroll',ce('div','oc-body',main));
+  const w=ce('div','oc-info',scroll);
+  w.innerHTML='<b>AeroClient v32.4.0</b> (Beta)<br>Mods: '+Mods.all().length+'<br><br>v32.4 · Canvas Resize Fix built into core · Screenshot HUD restore fix · Keybinds: Debug removed<br>v32.2 · Pixel Editor paint fix · red center crosshair · smooth crosshair size · inline stats fix<br>v32.1 · Block Outline · GUI Theme dropdown<br>v31.2 · TNO integrated · unique per-MOD icons<br>v31.1 · Toggle knob fix · HUD Editor arrow-key nudge<br><br><b>Storage:</b> ac.cfg.v29 (+.bak) · ac-plugins-db · ac-db';
+}
 
-  function open_() {
-    if (open) return;
-    try { if (Editor && typeof Editor.isOpen === 'function' && Editor.isOpen()) Editor.close(); } catch (_) {}
-    try { document.querySelectorAll('#ac-editor').forEach(x => x.remove()); document.body.classList.remove('ac-editing'); } catch (_) {}
-    PointerLock.release();
-    draw();
-    open = true;
-    document.addEventListener('keydown', esc, true);
+/* ---- MP3 page (oc style) ---- */
+function ocMp3Page(box){
+  const st=Mods.get('mp3');
+  ocModSettings(box,{ id:'mp3', settings:Mods.get('mp3').settings });
+  const t=ce('div','oc-sec-title',box); t.textContent='PLAYER';
+  const np=ce('div','oc-info',box);
+  np.textContent=(st._index>=0&&st._playlist[st._index])?st._playlist[st._index].name:'No Track';
+  const row=ce('div','oc-row',box);
+  const prev=ce('button','oc-btn secondary',row); prev.textContent='◀';
+  const play=ce('button','oc-btn',row); play.textContent='▶ / ❚❚';
+  const next=ce('button','oc-btn secondary',row); next.textContent='▶▶';
+  const stop=ce('button','oc-btn secondary',row); stop.textContent='■';
+  prev.onclick=()=>{ st.prev(); draw(); }; play.onclick=()=>{ st.toggle(); draw(); }; next.onclick=()=>{ st.next(); draw(); }; stop.onclick=()=>{ st.stopAll(); draw(); };
+  const t2=ce('div','oc-sec-title',box); t2.textContent='PLAYLIST';
+  const row2=ce('div','oc-row',box);
+  const addF=ce('button','oc-btn',row2); addF.textContent='Add Files'; addF.onclick=()=>st.openFileDialog();
+  const clr=ce('button','oc-btn danger',row2); clr.textContent='Clear All';
+  clr.onclick=()=>{ Confirm.open({ title:'Clear playlist', message:'Remove all tracks?', okText:'Clear', danger:true, onOk:()=>{ st.clearPlaylist().then(()=>draw()); } }); };
+  const ur=ce('div','oc-row',box);
+  const ui=ce('input','',ur); ui.type='text'; ui.placeholder='https://... (mp3 URL)';
+  const ua=ce('button','oc-btn',ur); ua.textContent='Add URL'; ua.onclick=()=>{ if(ui.value.trim()){ st.addUrl(ui.value.trim()); ui.value=''; draw(); } };
+  if(st._playlist.length){
+    const list=ce('div','oc-plist',box);
+    st._playlist.forEach((tr2,i)=>{
+      const it=ce('div','oc-pitem'+(i===st._index?' on':''),list);
+      const nm=ce('span','nm',it); nm.textContent=tr2.name;
+      const del=ce('button','del',it); del.innerHTML=ICONS.trash;
+      del.onclick=e=>{ e.stopPropagation(); st.removeTrack(i).then(()=>draw()); };
+      it.onclick=()=>{ st.play(i); draw(); };
+    });
   }
-  function close_() {
-    if (!open) return;
-    try { if (Editor && typeof Editor.isOpen === 'function' && Editor.isOpen()) Editor.close(); } catch (_) {}
-    if (ov) { ov.remove(); ov = null; }
-    open = false;
-    // NOTE: intentionally NOT resetting selectedMod / cat / search / currentNav
-    // so reopening the GUI returns to the last-viewed screen.
-    document.removeEventListener('keydown', esc, true);
-    PointerLock.fixCanvas();
-    PointerLock.acquire();
-  }
-  function esc(e) {
-    if (e.code === 'Escape' && open) {
-      e.stopPropagation();
-      if (selectedMod) { selectedMod = null; draw(); return; }
-      close_();
-    }
-  }
-  const GUI = { open: open_, close: close_, isOpen: () => open, toggle: function() { if (open) close_(); else open_(); }, forceOpen: open_ };
+}
+/* ---- Texture Pack page (oc style) ---- */
+function ocTexturePage(box){
+  const st=Mods.get('texturepack');
+  const info=ce('div','oc-info',box);
+  const upd=()=>{ info.innerHTML='Active pack: <b>'+(st._activePackId?(Object.keys(st._activePack||{}).length+' entries'):'none')+'</b><br>Packs are stored in IndexedDB and auto-restored on reload.'; };
+  upd();
+  const row=ce('div','oc-row',box);
+  const up=ce('button','oc-btn',row); up.textContent='Upload New (.txt)'; up.onclick=()=>st._uploadNew();
+  const mg=ce('button','oc-btn secondary',row); mg.textContent='Manage Packs'; mg.onclick=()=>st._openManage();
+  const row2=ce('div','oc-row',box);
+  const rf=ce('button','oc-btn secondary',row2); rf.textContent='Refresh Textures';
+  rf.onclick=async()=>{ const n=await st._refreshSceneTextures(); info.textContent='Refreshed '+n+' textures'; };
+  const de=ce('button','oc-btn danger',row2); de.textContent='Deactivate';
+  de.onclick=async()=>{ await st._setActivePack(null); upd(); };
+}
 
+/* ---- plugin installer (kept, oc-styled wrapper) ---- */
+function openPluginInstaller(){
+  const mask=ce('div','ac-modal-mask');
+  document.body.appendChild(mask);
+  mask.onclick=e=>{ if(e.target===mask) mask.remove(); };
+  const box=ce('div','ac-modal wide',mask);
+  const cb=ce('button','ac-modal-close',box); cb.textContent='✕'; cb.onclick=()=>mask.remove();
+  const h=ce('h3','',box); h.textContent='Install Plugin';
+  const sub=ce('div','sub',box); sub.textContent='Paste plugin code below. Stored in IndexedDB and executed on every page load.';
+  const idInp=ce('input','',box); idInp.type='text'; idInp.placeholder='Plugin ID';
+  idInp.style.cssText='width:100%;margin-bottom:8px;background:#0f0f11;color:#e6e9ef;border:1px solid rgba(255,255,255,.08);border-radius:6px;padding:7px 10px;font:inherit;font-size:12px;';
+  const nameInp=ce('input','',box); nameInp.type='text'; nameInp.placeholder='Display name';
+  nameInp.style.cssText=idInp.style.cssText;
+  const codeArea=ce('textarea','',box);
+  codeArea.placeholder='// AeroClient.Mods.reg({...})';
+  codeArea.style.cssText='width:100%;min-height:200px;background:#0f0f11;color:#e6e9ef;border:1px solid rgba(255,255,255,.08);border-radius:6px;padding:10px;font-family:ui-monospace,monospace;font-size:11.5px;resize:vertical;box-sizing:border-box;';
+  const btns=ce('div','',box); btns.style.cssText='display:flex;gap:8px;justify-content:flex-end;margin-top:12px;';
+  const cancel=ce('button','ac-btn secondary',btns); cancel.textContent='Cancel'; cancel.onclick=()=>mask.remove();
+  const install=ce('button','ac-btn',btns); install.textContent='Install';
+  install.onclick=async()=>{
+    const id=idInp.value.trim(), name=nameInp.value.trim()||id, code=codeArea.value.trim();
+    if(!id||!/^[a-z0-9_\-]+$/i.test(id)){ alert('Plugin ID must be alphanumeric'); return; }
+    if(!code){ alert('Code is required'); return; }
+    const r=await Plugins.install({ id, name, version:'1.0.0' }, code);
+    if(!r.ok){ alert('Failed: '+r.error); return; }
+    const m=Mods.get(id); if(m&&!m._r) Mods.bootMod(m);
+    mask.remove(); draw();
+  };
+}
+
+/* ---- draw ---- */
+function draw(){
+  if(ocSelected&&Mods.get(ocSelected.id)!==ocSelected) ocSelected=null;
+  if(!ov){ ov=ce('div','ac-overlay oc-overlay'); document.body.appendChild(ov); }
+  ov.innerHTML='';
+  ov.onclick=e=>{ if(e.target===ov) close_(); };
+  ocEnsureCss();
+  const win=ce('div','oc-win',ov);
+  const side=ce('div','oc-side',win);
+  ce('div','oc-brand',side).textContent='AEROCLIENT';
+  const nav1=ce('div','oc-nav',side);
+  OC_NAVS.forEach(n=>ocNavBtn(n,nav1));
+  ce('div','oc-sec',side).textContent='MODS & OPTIONS';
+  const nav2=ce('div','oc-nav',side);
+  OC_NAVS2.forEach(n=>ocNavBtn(n,nav2));
+  ce('div','oc-sec',side).textContent='PERSONALIZATION';
+  const nav3=ce('div','oc-nav',side);
+  OC_NAVS3.forEach(n=>ocNavBtn(n,nav3));
+  ce('div','oc-sec',side).textContent='AEROCLIENT';
+  const nav4=ce('div','oc-nav',side);
+  OC_NAVS4.forEach(n=>ocNavBtn(n,nav4));
+  const me=ce('div','oc-me',side);
+  const av=ce('div','oc-me-av',me);
+  const info=ce('div','oc-me-info',me);
+  const nmEl=ce('div','oc-me-name',info); nmEl.textContent=ocProfile.name||'Loading…';
+  const subEl=ce('div','oc-me-sub',info); subEl.textContent='MineFun.io';
+  const bell=ce('button','oc-me-bell',me); bell.innerHTML=ICONS.bell; bell.onclick=ocFeedback;
+  const main=ce('div','oc-main',win);
+  if(ocNav==='mods') ocModsPage(main);
+  else if(ocNav==='profiles') ocProfilesPage(main);
+  else if(ocNav==='keybinds') ocKeybindsPage(main);
+  else if(ocNav==='themes') ocThemesPage(main);
+  else if(ocNav==='prefs') ocPrefsPage(main);
+  else if(ocNav==='changelog') ocChangelogPage(main);
+  ocUpdateMe();
+}
+function open_(){
+  if(open) return;
+  try{ if(Editor&&typeof Editor.isOpen==='function'&&Editor.isOpen()) Editor.close(); }catch(_){}
+  try{ document.querySelectorAll('#ac-editor').forEach(x=>x.remove()); document.body.classList.remove('ac-editing'); }catch(_){}
+  PointerLock.release();
+  draw();
+  open=true;
+  document.addEventListener('keydown',esc,true);
+}
+function close_(){
+  if(!open) return;
+  try{ if(Editor&&typeof Editor.isOpen==='function'&&Editor.isOpen()) Editor.close(); }catch(_){}
+  if(ov){ ov.remove(); ov=null; }
+  open=false;
+  document.removeEventListener('keydown',esc,true);
+  PointerLock.fixCanvas();
+  PointerLock.acquire();
+}
+function esc(e){
+  if(e.code==='Escape'&&open){
+    e.stopPropagation();
+    if(ocSelected){ ocSelected=null; draw(); return; }
+    close_();
+  }
+}
+const GUI={ open:open_, close:close_, isOpen:()=>open, toggle:function(){ if(open) close_(); else open_(); }, forceOpen:open_ };
   /* ===== Editor ===== */
   const Editor = (() => {
     let eov = null, eopen = false, sel = new Set(), drag = null, gc = null, snap = true, fi = null;
