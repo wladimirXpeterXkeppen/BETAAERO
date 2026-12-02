@@ -8789,7 +8789,7 @@ function draw() {
     const b = ce('button', 'oc-nav-btn' + (ocNav === n.id ? ' on' : ''), nav1);
     b.textContent = n.label;
     b.onclick = function() {
-      if (n.id === 'edit') { Editor.open(); return; }
+if (id === 'edit') { close_(); setTimeout(function () { Editor.open(); }, 120); return; }
       ocNav = n.id;
       ocSelected = null;
       draw();
