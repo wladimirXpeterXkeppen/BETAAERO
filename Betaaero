@@ -8054,26 +8054,6 @@ b.onclick=function(){ HUD.resetPos(hudEntry.id); draw(); };
 ocSetting(box,'HUD position',b);
 }
 }
-    // ★ ここまで追加
-  });
-  var hudEntry=HUD.list().find(function(e){ return e.modId===m.id; });
-  if(hudEntry){
-    var t=ce('div','oc-sec-title',box); t.textContent='RESET';
-    var b=ce('button','oc-btn secondary'); b.textContent='Reset HUD Position';
-    b.onclick=function(){ HUD.resetPos(hudEntry.id); draw(); };
-    ocSetting(box,'HUD position',b);
-  }
-}
-ocSetting(box,s.label,ocKeyBind(m.id,s.id,Mods.gs(m.id,s.id,s.default)));
-  });
-  var hudEntry=HUD.list().find(function(e){ return e.modId===m.id; });
-  if(hudEntry){
-    var t=ce('div','oc-sec-title',box); t.textContent='RESET';
-    var b=ce('button','oc-btn secondary'); b.textContent='Reset HUD Position';
-    b.onclick=function(){ HUD.resetPos(hudEntry.id); draw(); };
-    ocSetting(box,'HUD position',b);
-  }
-}
 
 function ocModsPage(main){
   var head=ce('div','oc-head',main);
