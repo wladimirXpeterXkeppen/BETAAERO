@@ -8238,8 +8238,7 @@ return 'en';
     }
   });
 
-  /* ===== GUI ===== */
-/* ===== GUI — ONECONFIG風ライトテーマ（完全版） ===== */
+/* ===== GUI — ONECONFIG風ライトテーマ（統合版 v32.5） ===== */
 const OC_CSS = `
 :root{--oc-accent:#3b82f6;--oc-accent-shadow:rgba(59,130,246,.4);}
 .ac-overlay.oc-overlay{background:rgba(140,170,220,.38)!important;backdrop-filter:blur(4px)!important;}
@@ -8340,6 +8339,27 @@ const OC_CSS = `
 .oc-themecard .prev .mn i{height:7px;border-radius:3px;display:block;}
 .oc-themecard .nm{text-align:center;font-size:12px;font-weight:700;color:#334155;padding:8px;border-top:1px solid #eef3fb;}
 html.ac-anim-off .oc-card,html.ac-anim-off .oc-themecard,html.ac-anim-off .oc-detail,html.ac-anim-off .oc-nav-btn,html.ac-anim-off .oc-tab{transition:none!important;}
+/* ---- HUD theme variables (Aero/Moon連動) ---- */
+.ac-hud-fps,.ac-hud-cps,.ac-hud-ping{background:var(--hud-bg,rgba(30,30,30,.55))!important;border:var(--hud-border,none)!important;border-radius:var(--hud-radius,4px)!important;color:var(--hud-text,#fff)!important;font-family:var(--hud-font,'Rajdhani','Exo 2',Arial,sans-serif)!important;}
+.ac-hud-fps .coord-symbol,.ac-hud-cps .coord-symbol,.ac-hud-ping .coord-symbol{color:var(--hud-accent,#fff)!important;text-shadow:var(--hud-accent-glow,none)!important;}
+.ac-hud-fps .fps-value,.ac-hud-cps .cps-value,.ac-hud-ping .ping-value{color:var(--hud-text,#fff)!important;}
+.ac-hud-ping.good .ping-value{color:var(--hud-good,#7CFFB2)!important;}
+.ac-hud-ping.mid .ping-value{color:var(--hud-mid,#FFD766)!important;}
+.ac-hud-ping.bad .ping-value{color:var(--hud-bad,#FF6B7D)!important;}
+.ac-mp3-hud{background:var(--hud-bg,rgba(20,20,24,.9))!important;border:1px solid var(--hud-border-accent,rgba(59,130,246,.25))!important;color:var(--hud-text,#e6e9ef)!important;}
+.ac-mp3-hud .ac-mp3-cover{background:var(--hud-cover-bg,linear-gradient(135deg,var(--oc-accent,#3b82f6),#2563eb))!important;}
+.ac-mp3-hud .ac-mp3-title{color:var(--hud-text,#fff)!important;}
+.ac-mp3-hud .ac-mp3-sub{color:var(--hud-sub,#8a8d96)!important;}
+.ac-mp3-hud .ac-mp3-bar-fill{background:var(--hud-accent,var(--oc-accent,#3b82f6))!important;}
+.ac-mp3-hud .ac-mp3-btn{background:var(--hud-btn-bg,rgba(255,255,255,.06))!important;color:var(--hud-text,#c4c7cf)!important;}
+.ac-mp3-hud .ac-mp3-btn:hover{color:var(--hud-accent,var(--oc-accent,#3b82f6))!important;}
+.ac-armor-wrap{background:var(--hud-bg,linear-gradient(180deg,#8a5a2e,#5a351a))!important;border:var(--hud-border,2px solid #2e1a0a)!important;}
+.ac-ct-board{background:var(--hud-bg,rgba(15,15,20,.9))!important;color:var(--hud-text,#e6e9ef)!important;border:1px solid var(--hud-border,rgba(255,255,255,.1))!important;}
+.ac-ct-sender{color:var(--hud-accent,var(--oc-accent,#7ec8e3))!important;}
+.ac-ct-trans{color:var(--hud-text,#fff)!important;}
+.ac-ct-tag{background:var(--hud-tag-bg,rgba(59,130,246,.18))!important;border-color:var(--hud-tag-border,rgba(59,130,246,.35))!important;color:var(--hud-accent,var(--oc-accent,#93c5fd))!important;}
+.ac-bwn-toast{background:var(--hud-bg,#2c2c3e)!important;border:1px solid var(--hud-border,#0d0d17)!important;color:var(--hud-text,#fff)!important;font-family:var(--hud-font,'Lilita One','Trebuchet MS',sans-serif)!important;}
+.ac-bwn-toast .ac-bwn-sub{color:var(--hud-sub,#cfd3dd)!important;}
 `;
 function ocEnsureCss(){ if(document.getElementById('ac-oc-style'))return; const s=ce('style'); s.id='ac-oc-style'; s.textContent=OC_CSS; document.head.appendChild(s); }
 
@@ -8356,6 +8376,8 @@ const OC_NAVS = [
   { id:'mods', label:'Mods' },
   { id:'profiles', label:'Profiles' },
   { id:'keybinds', label:'Keybinds' },
+  { id:'textures', label:'Texture Packs' },
+  { id:'plugins', label:'Plugins' },
   { id:'themes', label:'Themes' },
   { id:'prefs', label:'Preferences' },
   { id:'changelog', label:'Changelog' }
@@ -8632,10 +8654,24 @@ function ocKeybindsPage(main){
 }
 
 const OC_THEME_PREVIEWS = [
-  { id:'default', label:'Default',  sb:'#131316', sbi:'#3b82f6', mn:'#1a1a1d', mni:'#3b82f6' },
-  { id:'aero',    label:'Aero',     sb:'#070c14', sbi:'#4ac8e8', mn:'#0a0f18', mni:'#4ac8e8' },
-  { id:'moon',    label:'Moon',     sb:'#0a0518', sbi:'#c8b8e8', mn:'#14082a', mni:'#e8d8a8' }
+  { id:'default', label:'Default',  sb:'#131316', sbi:'#3b82f6', mn:'#1a1a1d', mni:'#3b82f6',
+    vars:{ '--oc-accent':'#3b82f6','--oc-accent-shadow':'rgba(59,130,246,.4)' } },
+  { id:'aero',    label:'Aero',     sb:'#070c14', sbi:'#4ac8e8', mn:'#0a0f18', mni:'#4ac8e8',
+    vars:{ '--oc-accent':'#4ac8e8','--oc-accent-shadow':'rgba(74,200,232,.4)' } },
+  { id:'moon',    label:'Moon',     sb:'#0a0518', sbi:'#c8b8e8', mn:'#14082a', mni:'#e8d8a8',
+    vars:{ '--oc-accent':'#e8d8a8','--oc-accent-shadow':'rgba(232,216,168,.4)' } }
 ];
+function ocApplyTheme(id){
+  document.documentElement.classList.remove('ac-theme-aero','ac-theme-moon');
+  if(id==='aero') document.documentElement.classList.add('ac-theme-aero');
+  else if(id==='moon') document.documentElement.classList.add('ac-theme-moon');
+  var t=OC_THEME_PREVIEWS.find(function(x){ return x.id===id; });
+  if(t&&t.vars){
+    for(var k in t.vars) document.documentElement.style.setProperty(k,t.vars[k]);
+  }
+  Config.set('core.theme',id);
+  try{Config.flush();}catch(_){}
+}
 function ocThemesPage(main){
   var head=ce('div','oc-head',main);
   var bk=ce('button','oc-arrow',head); bk.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>'; bk.disabled=ocHistIdx<=0; bk.onclick=ocBack;
@@ -8647,7 +8683,7 @@ function ocThemesPage(main){
   var scroll=ce('div','oc-scroll',ce('div','oc-body',main));
   var grid=ce('div','oc-grid',scroll);
   grid.style.gridTemplateColumns='repeat(auto-fill,minmax(180px,1fr))';
-  var curTheme=Mods.gs('guittheme','theme','aero');
+  var curTheme=Config.get('core.theme','default');
   OC_THEME_PREVIEWS.forEach(function(t){
     var card=ce('div','oc-themecard'+(t.id===curTheme?' on':''),grid);
     var prev=ce('div','prev',card);
@@ -8657,8 +8693,7 @@ function ocThemesPage(main){
     for(var i=0;i<4;i++){ var b=ce('i','',mn); b.style.background=t.mni; b.style.opacity=(i%2?0.5:0.8); }
     var nm=ce('div','nm',card); nm.textContent=t.label;
     card.onclick=function(){
-      Mods.ss('guittheme','theme',t.id);
-      if(!Mods.on('guittheme')) Mods.toggle('guittheme');
+      ocApplyTheme(t.id);
       grid.querySelectorAll('.oc-themecard').forEach(function(x){x.classList.remove('on');});
       card.classList.add('on');
     };
@@ -8700,6 +8735,210 @@ function ocThemesPage(main){
   document.documentElement.classList.toggle('ac-anim-off',!animOn);
 }
 
+function ocTexturesPage(main){
+  var head=ce('div','oc-head',main);
+  var bk=ce('button','oc-arrow',head); bk.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>'; bk.disabled=ocHistIdx<=0; bk.onclick=ocBack;
+  ce('div','oc-title',head).textContent='Texture Packs';
+  ce('div','oc-spacer',head);
+  var cb=ce('button','oc-close',head); cb.innerHTML=ICONS.x; cb.onclick=close_;
+  var scroll=ce('div','oc-scroll',ce('div','oc-body',main));
+  var tpMod=Mods.get('texturepack');
+  if(!tpMod){
+    var info=ce('div','oc-info',scroll);
+    info.innerHTML='<b>Texture Pack MODが削除されました。</b><br>このページはTexture Pack機能の統合先です。機能は後続パッチで追加されます。';
+    return;
+  }
+  var actions=ce('div','',scroll);
+  actions.style.cssText='display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;';
+  var uploadBtn=ce('button','oc-btn',actions); uploadBtn.textContent='Upload New (.txt)';
+  uploadBtn.onclick=function(){ if(tpMod._uploadNew) tpMod._uploadNew(); };
+  var refreshBtn=ce('button','oc-btn secondary',actions); refreshBtn.textContent='Refresh Textures';
+  refreshBtn.onclick=function(){ if(tpMod._refreshSceneTextures) tpMod._refreshSceneTextures().then(function(n){ alert('Refreshed '+n+' textures'); }); };
+  var deactivateBtn=ce('button','oc-btn danger',actions); deactivateBtn.textContent='Deactivate';
+  deactivateBtn.onclick=function(){ if(tpMod._setActivePack) tpMod._setActivePack(null); };
+  var listTitle=ce('div','oc-sec-title',scroll); listTitle.textContent='INSTALLED PACKS';
+  var listEl=ce('div','',scroll);
+  listEl.style.cssText='display:flex;flex-direction:column;gap:6px;';
+  function refreshList(){
+    listEl.innerHTML='';
+    if(!tpMod._tdb){ listEl.textContent='Loading...'; return; }
+    tpMod._tdb.all().then(function(packs){
+      if(!packs.length){
+        var e=ce('div','oc-info',listEl); e.textContent='No packs yet. Click "Upload New" to add one.';
+        return;
+      }
+      packs.sort(function(a,b){ return (b.createdAt||0)-(a.createdAt||0); });
+      packs.forEach(function(p){
+        var isActive=p.id===tpMod._activePackId;
+        var row=ce('div','oc-row',listEl);
+        row.style.cssText='background:#fff;border:1px solid '+(isActive?'#2f6fed':'#e6eef8')+';border-radius:10px;padding:10px 14px;margin-bottom:4px;';
+        var info=ce('div','',row); info.style.flex='1';
+        var nm=ce('div','',info); nm.textContent=p.name; nm.style.cssText='font-size:13px;font-weight:700;color:#1f2937;';
+        var meta=ce('div','',info);
+        var cnt=p.pack?Object.keys(p.pack).length:0;
+        meta.textContent=cnt+' entries · '+(p.createdAt?new Date(p.createdAt).toLocaleDateString():'?');
+        meta.style.cssText='font-size:11px;color:#9aa7bd;margin-top:2px;';
+        if(isActive){
+          var badge=ce('span','',row); badge.textContent='ACTIVE';
+          badge.style.cssText='background:#2f6fed;color:#fff;font-size:10px;font-weight:700;padding:2px 8px;border-radius:4px;margin-right:8px;';
+        }
+        var useBtn=ce('button','oc-btn secondary',row); useBtn.textContent=isActive?'Active':'Use';
+        useBtn.style.marginLeft='8px';
+        useBtn.onclick=function(){ if(tpMod._setActivePack) tpMod._setActivePack(p.id); refreshList(); };
+        var delBtn=ce('button','oc-btn danger',row); delBtn.textContent='Delete';
+        delBtn.onclick=function(){
+          Confirm.open({title:'Delete pack',message:'Delete "'+p.name+'"?',okText:'Delete',danger:true,onOk:function(){
+            tpMod._tdb.del(p.id).then(function(){ if(isActive&&tpMod._setActivePack) tpMod._setActivePack(null); refreshList(); });
+          }});
+        };
+      });
+    });
+  }
+  refreshList();
+}
+
+function ocPluginsPage(main){
+  var head=ce('div','oc-head',main);
+  var bk=ce('button','oc-arrow',head); bk.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>'; bk.disabled=ocHistIdx<=0; bk.onclick=ocBack;
+  ce('div','oc-title',head).textContent='Plugins';
+  ce('div','oc-spacer',head);
+  var cb=ce('button','oc-close',head); cb.innerHTML=ICONS.x; cb.onclick=close_;
+  var scroll=ce('div','oc-scroll',ce('div','oc-body',main));
+  var installBtn=ce('button','oc-btn',scroll);
+  installBtn.innerHTML=ICONS.code+' Install New Plugin';
+  installBtn.style.cssText='margin-bottom:16px;';
+  installBtn.onclick=function(){ openPluginInstaller(); };
+  var info=ce('div','oc-info',scroll);
+  info.innerHTML='<b>Plugin API</b><br>Plugins call <code style="color:var(--oc-accent,#3b82f6);">AeroClient.Mods.reg({...})</code>. Stored in IndexedDB (<code>ac-plugins-db</code>). Click "Edit" to modify code.';
+  info.style.marginBottom='16px';
+  var listTitle=ce('div','oc-sec-title',scroll); listTitle.textContent='INSTALLED PLUGINS';
+  var listEl=ce('div','',scroll);
+  listEl.style.cssText='display:flex;flex-direction:column;gap:8px;';
+  function refreshList(){
+    listEl.innerHTML='';
+    Plugins.list().then(function(list){
+      if(!list.length){
+        var e=ce('div','oc-info',listEl); e.textContent='No plugins installed.';
+        return;
+      }
+      list.forEach(function(p){
+        var row=ce('div','oc-row',listEl);
+        row.style.cssText='background:#fff;border:1px solid #e6eef8;border-radius:10px;padding:10px 14px;margin-bottom:4px;';
+        var infoBox=ce('div','',row); infoBox.style.flex='1';
+        var nm=ce('div','',infoBox); nm.textContent=p.name||p.id; nm.style.cssText='font-size:13px;font-weight:700;color:#1f2937;';
+        var meta=ce('div','',infoBox);
+        meta.textContent=p.id+' · v'+(p.version||'1.0.0')+(p.author?' · '+p.author:'');
+        meta.style.cssText='font-size:11px;color:#9aa7bd;margin-top:2px;';
+        if(p.description){
+          var desc=ce('div','',infoBox); desc.textContent=p.description;
+          desc.style.cssText='font-size:11px;color:#5b6b84;margin-top:4px;line-height:1.4;';
+        }
+        var isLoaded=!!Mods.get(p.id);
+        var st=ce('span','',row);
+        st.textContent=isLoaded?'LOADED':'FAILED';
+        st.style.cssText='font-size:10px;font-weight:700;padding:2px 8px;border-radius:4px;margin-right:8px;background:'+(isLoaded?'rgba(34,197,94,.15)':'rgba(239,68,68,.15)')+';color:'+(isLoaded?'#16a34a':'#dc2626')+';';
+        var editBtn=ce('button','oc-btn secondary',row); editBtn.textContent='Edit';
+        editBtn.style.marginRight='6px';
+        editBtn.onclick=function(){ openPluginEditor(p); };
+        var reloadBtn=ce('button','oc-btn secondary',row); reloadBtn.textContent='Reload';
+        reloadBtn.style.marginRight='6px';
+        reloadBtn.onclick=function(){
+          Mods.unreg(p.id);
+          Plugins.install({id:p.id,name:p.name,author:p.author,version:p.version,description:p.description},p.code).then(function(r){
+            if(r.ok){ var m=Mods.get(p.id); if(m&&!m._r) Mods.bootMod(m); }
+            refreshList();
+          });
+        };
+        var delBtn=ce('button','oc-btn danger',row); delBtn.textContent='Delete';
+        delBtn.onclick=function(){
+          Confirm.open({title:'Remove plugin',message:'Remove "'+p.name+'"?',okText:'Remove',danger:true,onOk:function(){
+            Plugins.uninstall(p.id).then(function(){ refreshList(); });
+          }});
+        };
+      });
+    });
+  }
+  refreshList();
+}
+
+function openPluginEditor(p){
+  var mask=ce('div','ac-modal-mask');
+  document.body.appendChild(mask);
+  mask.onclick=function(e){ if(e.target===mask) mask.remove(); };
+  var box=ce('div','ac-modal wide',mask);
+  box.style.maxHeight='90vh';
+  var cb=ce('button','ac-modal-close',box); cb.textContent='✕'; cb.onclick=function(){ mask.remove(); };
+  var h=ce('h3','',box); h.textContent='Edit Plugin: '+p.name;
+  var sub=ce('div','sub',box);
+  sub.textContent='Modify the code below and click Save. The plugin will be reloaded immediately.';
+  var row1=ce('div','oc-row',box);
+  var l1=ce('label','',row1); l1.textContent='Plugin ID';
+  var idInp=ce('input','',row1); idInp.type='text'; idInp.value=p.id; idInp.disabled=true;
+  var row2=ce('div','oc-row',box);
+  var l2=ce('label','',row2); l2.textContent='Display name';
+  var nameInp=ce('input','',row2); nameInp.type='text'; nameInp.value=p.name||p.id;
+  var row3=ce('div','oc-row',box);
+  var l3=ce('label','',row3); l3.textContent='Author';
+  var authInp=ce('input','',row3); authInp.type='text'; authInp.value=p.author||'';
+  var row4=ce('div','oc-row',box);
+  var l4=ce('label','',row4); l4.textContent='Version';
+  var vInp=ce('input','',row4); vInp.type='text'; vInp.value=p.version||'1.0.0';
+  var row5=ce('div','oc-row',box);
+  var l5=ce('label','',row5); l5.textContent='Description';
+  var dInp=ce('input','',row5); dInp.type='text'; dInp.value=p.description||'';
+  var ttl=ce('div','oc-sec-title',box); ttl.textContent='CODE';
+  var codeArea=ce('textarea','',box);
+  codeArea.value=p.code||'';
+  codeArea.style.cssText='width:100%;min-height:300px;background:#0f0f11;color:#e6e9ef;border:1px solid rgba(255,255,255,.08);border-radius:6px;padding:10px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.5;resize:vertical;box-sizing:border-box;';
+  var btns=ce('div','',box);
+  btns.style.cssText='display:flex;gap:8px;justify-content:flex-end;margin-top:16px;';
+  var cancel=ce('button','oc-btn secondary',btns); cancel.textContent='Cancel'; cancel.onclick=function(){ mask.remove(); };
+  var save=ce('button','oc-btn',btns); save.textContent='Save & Reload';
+  save.onclick=function(){
+    var newCode=codeArea.value.trim();
+    if(!newCode){ alert('Code is required'); return; }
+    var newMeta={id:p.id,name:nameInp.value.trim()||p.id,author:authInp.value.trim(),version:vInp.value.trim()||'1.0.0',description:dInp.value.trim()};
+    Mods.unreg(p.id);
+    Plugins.install(newMeta,newCode).then(function(r){
+      if(!r.ok){ alert('Failed: '+r.error); return; }
+      var m=Mods.get(p.id);
+      if(m&&!m._r) Mods.bootMod(m);
+      mask.remove();
+      if(ocNav==='plugins') draw();
+    });
+  };
+}
+
+function openPluginInstaller(){
+  var mask=ce('div','ac-modal-mask');
+  document.body.appendChild(mask);
+  mask.onclick=function(e){ if(e.target===mask) mask.remove(); };
+  var box=ce('div','ac-modal wide',mask);
+  var cb=ce('button','ac-modal-close',box); cb.textContent='✕'; cb.onclick=function(){ mask.remove(); };
+  var h=ce('h3','',box); h.textContent='Install Plugin';
+  var sub=ce('div','sub',box);
+  sub.textContent='Paste plugin code below. Stored in IndexedDB and executed on every page load.';
+  var idInp=ce('input','',box); idInp.type='text'; idInp.placeholder='Plugin ID';
+  idInp.style.cssText='width:100%;margin-bottom:8px;background:#0f0f11;color:#e6e9ef;border:1px solid rgba(255,255,255,.08);border-radius:6px;padding:7px 10px;font:inherit;font-size:12px;';
+  var nameInp=ce('input','',box); nameInp.type='text'; nameInp.placeholder='Display name';
+  nameInp.style.cssText=idInp.style.cssText;
+  var codeArea=ce('textarea','',box);
+  codeArea.placeholder='// AeroClient.Mods.reg({...})';
+  codeArea.style.cssText='width:100%;min-height:200px;background:#0f0f11;color:#e6e9ef;border:1px solid rgba(255,255,255,.08);border-radius:6px;padding:10px;font-family:ui-monospace,monospace;font-size:11.5px;resize:vertical;box-sizing:border-box;';
+  var btns=ce('div','',box); btns.style.cssText='display:flex;gap:8px;justify-content:flex-end;margin-top:12px;';
+  var cancel=ce('button','ac-btn secondary',btns); cancel.textContent='Cancel'; cancel.onclick=function(){ mask.remove(); };
+  var install=ce('button','ac-btn',btns); install.textContent='Install';
+  install.onclick=async function(){
+    var id=idInp.value.trim(), name=nameInp.value.trim()||id, code=codeArea.value.trim();
+    if(!id||!/^[a-z0-9_\-]+$/i.test(id)){ alert('Plugin ID must be alphanumeric'); return; }
+    if(!code){ alert('Code is required'); return; }
+    var r=await Plugins.install({id:id,name:name,version:'1.0.0'},code);
+    if(!r.ok){ alert('Failed: '+r.error); return; }
+    var m=Mods.get(id); if(m&&!m._r) Mods.bootMod(m);
+    mask.remove(); draw();
+  };
+}
+
 function ocPrefsPage(main){
   var head=ce('div','oc-head',main);
   var bk=ce('button','oc-arrow',head); bk.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>'; bk.disabled=ocHistIdx<=0; bk.onclick=ocBack;
@@ -8736,17 +8975,21 @@ function ocChangelogPage(main){
   var cb=ce('button','oc-close',head); cb.innerHTML=ICONS.x; cb.onclick=close_;
   var scroll=ce('div','oc-scroll',ce('div','oc-body',main));
   var w=ce('div','oc-info',scroll);
-  w.innerHTML='<b>AeroClient v32.4.0</b> (Beta)<br>Mods: '+Mods.all().length+'<br><br>v32.4 · Canvas Resize Fix built into core · Screenshot HUD restore fix · Keybinds: Debug removed<br>v32.2 · Pixel Editor paint fix · red center crosshair · smooth crosshair size · inline stats fix<br>v32.1 · Block Outline · GUI Theme dropdown<br>v31.2 · TNO integrated · unique per-MOD icons<br>v31.1 · Toggle knob fix · HUD Editor arrow-key nudge<br><br><b>Storage:</b> ac.cfg.v29 (+.bak) · ac-plugins-db · ac-db';
+  w.innerHTML='<b>AeroClient v32.5.0</b> (Beta)<br>Mods: '+Mods.all().length+'<br><br>v32.5 · GUI: ONECONFIG-style light theme · HUD theme variables (Aero/Moon) · Texture Packs & Plugins pages integrated · GUI Theme MOD removed · Profile avatar fetch<br>v32.4 · Canvas Resize Fix built into core · Screenshot HUD restore fix · Keybinds: Debug removed<br>v32.2 · Pixel Editor paint fix · red center crosshair · smooth crosshair size · inline stats fix<br>v32.1 · Block Outline · GUI Theme dropdown<br>v31.2 · TNO integrated · unique per-MOD icons<br>v31.1 · Toggle knob fix · HUD Editor arrow-key nudge<br><br><b>Storage:</b> ac.cfg.v29 (+.bak) · ac-plugins-db · ac-db';
 }
 
 function draw(){
+  // テーマ復元
+  var savedTheme=Config.get('core.theme','default');
+  if(savedTheme!=='default') ocApplyTheme(savedTheme);
+  var savedAccent=Config.get('core.accent','#3b82f6');
+  document.documentElement.style.setProperty('--oc-accent',savedAccent);
+  
   if(ocSelected&&Mods.get(ocSelected.id)!==ocSelected) ocSelected=null;
   if(!ov){ ov=ce('div','ac-overlay oc-overlay'); document.body.appendChild(ov); }
   ov.innerHTML='';
   ov.onclick=function(e){ if(e.target===ov) close_(); };
   ocEnsureCss();
-  var acc=Config.get('core.accent','#3b82f6');
-  document.documentElement.style.setProperty('--oc-accent',acc);
   var win=ce('div','oc-win',ov);
   var side=ce('div','oc-side',win);
   ce('div','oc-brand',side).textContent='AEROCLIENT';
@@ -8762,6 +9005,8 @@ function draw(){
   if(ocNav==='mods') ocModsPage(main);
   else if(ocNav==='profiles') ocProfilesPage(main);
   else if(ocNav==='keybinds') ocKeybindsPage(main);
+  else if(ocNav==='textures') ocTexturesPage(main);
+  else if(ocNav==='plugins') ocPluginsPage(main);
   else if(ocNav==='themes') ocThemesPage(main);
   else if(ocNav==='prefs') ocPrefsPage(main);
   else if(ocNav==='changelog') ocChangelogPage(main);
