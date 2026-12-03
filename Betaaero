@@ -1208,7 +1208,24 @@ body.ac-editing .ac-hud:hover{outline-color:#4ac8e8!important;background:rgba(74
 .ac-mp3-hud .ac-mp3-bar-fill{background:linear-gradient(90deg,#4ac8e8,#7bdbef)!important;box-shadow:0 0 6px rgba(74,200,232,.8)!important;}
 .ac-mp3-hud .ac-mp3-btn{background:transparent!important;border:1px solid #1a3545!important;border-radius:3px!important;color:#8aabba!important;}
 .ac-mp3-hud .ac-mp3-btn:hover{background:rgba(74,200,232,.1)!important;color:#7bdbef!important;border-color:#2a5568!important;box-shadow:0 0 8px rgba(74,200,232,.3)!important;}
-`;
+/* Aero HUD variables */
+.ac-overlay,.ac-window,.ac-side,.ac-detail,.ac-modal,.ac-confirm{
+  --hud-bg:rgba(10,15,24,.82)!important;
+  --hud-border:1px solid rgba(74,200,232,.25)!important;
+  --hud-border-accent:#4ac8e8!important;
+  --hud-text:#b8e4f0!important;
+  --hud-sub:#4a7a8a!important;
+  --hud-accent:#4ac8e8!important;
+  --hud-accent-glow:0 0 6px rgba(74,200,232,.55)!important;
+  --hud-good:#7fffaa!important;
+  --hud-mid:#ffdb6b!important;
+  --hud-bad:#ff6b7b!important;
+  --hud-font:'Rajdhani','Exo 2',Arial,sans-serif!important;
+  --hud-cover-bg:linear-gradient(135deg,rgba(74,200,232,.25),rgba(255,107,123,.15))!important;
+  --hud-btn-bg:rgba(74,200,232,.1)!important;
+  --hud-tag-bg:rgba(74,200,232,.14)!important;
+  --hud-tag-border:rgba(74,200,232,.4)!important;
+}`;
 
   /* ===== Moon Theme CSS (Columbina-inspired) ===== */
   const MOON_THEME_CSS = `
