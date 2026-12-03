@@ -8332,7 +8332,8 @@ var tp=TexturePack;
   
   function refreshList(){
     listEl.innerHTML='';
-    tp._tdb.all().then(function(packs){
+ tp._tdb.all().then(function(packs){
+var activeId = tp._readActivePackId();  // ← 追加
       if(!packs.length){
         var e=ce('div','oc-info',listEl); e.textContent='No packs yet. Click "Upload New" to add one.';
         return;
