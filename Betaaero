@@ -1,4 +1,4 @@
-/* ============================================================
+:\//* ============================================================
    AeroClient v32.4.0 — BETA
    New in v32.4:
    - Canvas Resize Fix built into core (fixes white bar after
@@ -8027,7 +8027,45 @@ function ocModSettings(box,m){
     if(s.type==='toggle') ocSetting(box,s.label,ocToggleBtn(function(){ return !!Mods.gs(m.id,s.id,s.default); },function(v){ Mods.ss(m.id,s.id,v); }));
     else if(s.type==='slider') ocSetting(box,s.label,ocSlider(s,m.id));
     else if(s.type==='dropdown') ocSetting(box,s.label,ocDropdown(s,m.id));
+    else if(s.type==='keybind') function ocModSettings(box,m){
+  (m.settings||[]).forEach(function(s){
+    if(s.type==='custom') return;
+    if(s.type==='toggle') ocSetting(box,s.label,ocToggleBtn(function(){ return !!Mods.gs(m.id,s.id,s.default); },function(v){ Mods.ss(m.id,s.id,v); }));
+    else if(s.type==='slider') ocSetting(box,s.label,ocSlider(s,m.id));
+    else if(s.type==='dropdown') ocSetting(box,s.label,ocDropdown(s,m.id));
     else if(s.type==='keybind') ocSetting(box,s.label,ocKeyBind(m.id,s.id,Mods.gs(m.id,s.id,s.default)));
+    // ★ ここから追加
+    else if(s.type==='color'){
+      var i=ce('input'); i.type='color'; i.value=Mods.gs(m.id,s.id,s.default)||'#ffffff';
+      i.oninput=function(){ Mods.ss(m.id,s.id,i.value); };
+      ocSetting(box,s.label,i);
+    }
+    else if(s.type==='text'){
+      var i=ce('input'); i.type='text'; i.value=Mods.gs(m.id,s.id,s.default)||'';
+      i.oninput=function(){ Mods.ss(m.id,s.id,i.value); };
+      ocSetting(box,s.label,i);
+    }
+    else if(s.type==='button'){
+      var b=ce('button','oc-btn'); b.textContent=s.buttonText||'Open';
+      b.onclick=function(){
+        var mm=Mods.get(m.id);
+        if(s.id==='__editNormal') mm._openEditor('normal');
+        else if(s.id==='__editTarget') mm._openEditor('target');
+        else if(mm&&mm._btnActions&&typeof mm._btnActions[s.id]==='function') mm._btnActions[s.id]();
+      };
+      ocSetting(box,s.label,b);
+    }
+    // ★ ここまで追加
+  });
+  var hudEntry=HUD.list().find(function(e){ return e.modId===m.id; });
+  if(hudEntry){
+    var t=ce('div','oc-sec-title',box); t.textContent='RESET';
+    var b=ce('button','oc-btn secondary'); b.textContent='Reset HUD Position';
+    b.onclick=function(){ HUD.resetPos(hudEntry.id); draw(); };
+    ocSetting(box,'HUD position',b);
+  }
+}
+ocSetting(box,s.label,ocKeyBind(m.id,s.id,Mods.gs(m.id,s.id,s.default)));
   });
   var hudEntry=HUD.list().find(function(e){ return e.modId===m.id; });
   if(hudEntry){
