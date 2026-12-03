@@ -8307,8 +8307,8 @@ function ocTexturesPage(main){
   var cb=ce('button','oc-close',head); cb.innerHTML=ICONS.x; cb.onclick=close_;
   var scroll=ce('div','oc-scroll',ce('div','oc-body',main));
   
-  // TexturePackグローバル関数を使用
-  var tp=window.TexturePack;
+// TexturePackは同スコープのconstを直接参照（window公開済みだがローカル参照が最速）
+var tp=TexturePack;
   if(!tp){
     var info=ce('div','oc-info',scroll);
     info.innerHTML='<b>Texture Pack system not loaded.</b><br>Please check the console for errors.';
