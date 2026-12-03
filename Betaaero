@@ -1627,7 +1627,7 @@ body.ac-editing .ac-hud:hover{outline-color:#e8d8a8!important;background:rgba(23
     { id: 'escape', label: 'Menu (Esc)' }
   ];
 
-/* ===== Texture Pack (GUI統合版) ===== */
+/* ===== Texture Pack (GUI統合版・完全独立) ===== */
 const TexturePack = (() => {
   const LS_KEY = 'hb3d-active-texture-pack';
   const tdb = (() => {
@@ -1746,6 +1746,7 @@ const TexturePack = (() => {
     };
     input.click();
   }
+  // 起動時復元
   _installHooks();
   const savedId=_readActivePackId();
   if(savedId){ _activePackId=savedId; _loadActivePack().then(()=>{ if(_loaded) _refreshSceneTextures().catch(()=>{}); }); }
