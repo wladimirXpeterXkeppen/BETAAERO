@@ -8027,14 +8027,7 @@ function ocModSettings(box,m){
     if(s.type==='toggle') ocSetting(box,s.label,ocToggleBtn(function(){ return !!Mods.gs(m.id,s.id,s.default); },function(v){ Mods.ss(m.id,s.id,v); }));
     else if(s.type==='slider') ocSetting(box,s.label,ocSlider(s,m.id));
     else if(s.type==='dropdown') ocSetting(box,s.label,ocDropdown(s,m.id));
-    else if(s.type==='keybind') function ocModSettings(box,m){
-  (m.settings||[]).forEach(function(s){
-    if(s.type==='custom') return;
-    if(s.type==='toggle') ocSetting(box,s.label,ocToggleBtn(function(){ return !!Mods.gs(m.id,s.id,s.default); },function(v){ Mods.ss(m.id,s.id,v); }));
-    else if(s.type==='slider') ocSetting(box,s.label,ocSlider(s,m.id));
-    else if(s.type==='dropdown') ocSetting(box,s.label,ocDropdown(s,m.id));
     else if(s.type==='keybind') ocSetting(box,s.label,ocKeyBind(m.id,s.id,Mods.gs(m.id,s.id,s.default)));
-    // ★ ここから追加
     else if(s.type==='color'){
       var i=ce('input'); i.type='color'; i.value=Mods.gs(m.id,s.id,s.default)||'#ffffff';
       i.oninput=function(){ Mods.ss(m.id,s.id,i.value); };
@@ -8055,6 +8048,15 @@ function ocModSettings(box,m){
       };
       ocSetting(box,s.label,b);
     }
+  });
+  var hudEntry=HUD.list().find(function(e){ return e.modId===m.id; });
+  if(hudEntry){
+    var t=ce('div','oc-sec-title',box); t.textContent='RESET';
+    var b=ce('button','oc-btn secondary'); b.textContent='Reset HUD Position';
+    b.onclick=function(){ HUD.resetPos(hudEntry.id); draw(); };
+    ocSetting(box,'HUD position',b);
+  }
+}
     // ★ ここまで追加
   });
   var hudEntry=HUD.list().find(function(e){ return e.modId===m.id; });
