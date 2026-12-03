@@ -8340,7 +8340,7 @@ var activeId = tp._readActivePackId();  // ← 追加
       }
       packs.sort(function(a,b){ return (b.createdAt||0)-(a.createdAt||0); });
       packs.forEach(function(p){
-        var isActive=p.id===tp._activePackId;
+        var isActive=p.id===activeId;
         var row=ce('div','oc-row',listEl);
         row.style.cssText='background:#fff;border:1px solid '+(isActive?'#2f6fed':'#e6eef8')+';border-radius:10px;padding:10px 14px;margin-bottom:4px;';
         var infoBox=ce('div','',row); infoBox.style.flex='1';
