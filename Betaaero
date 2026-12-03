@@ -3600,9 +3600,6 @@ return 'en';
       input.dispatchEvent(new Event('input', { bubbles: true }));
       st.inputState = 2;
       // ...以下そのまま
-      input.value = translated;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      st.inputState = 2;
       const opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
       input.dispatchEvent(new KeyboardEvent('keydown', opts));
       input.dispatchEvent(new KeyboardEvent('keyup', opts));
