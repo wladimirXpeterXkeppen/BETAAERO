@@ -8299,41 +8299,49 @@ function ocTexturesPage(main){
   var bk=ce('button','oc-arrow',head); bk.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>'; bk.disabled=ocHistIdx<=0; bk.onclick=ocBack;
   ce('div','oc-title',head).textContent='Texture Packs';
   ce('div','oc-spacer',head);
+  var sbx=ce('div','oc-search',head); sbx.innerHTML=ICONS.search;
+  var si=ce('input','',sbx); si.placeholder='Search packs...';
   var cb=ce('button','oc-close',head); cb.innerHTML=ICONS.x; cb.onclick=close_;
   var scroll=ce('div','oc-scroll',ce('div','oc-body',main));
-  var tpMod=Mods.get('texturepack');
-  if(!tpMod){
+  
+  // TexturePackグローバル関数を使用
+  var tp=window.TexturePack;
+  if(!tp){
     var info=ce('div','oc-info',scroll);
-    info.innerHTML='<b>Texture Pack MODが削除されました。</b><br>このページはTexture Pack機能の統合先です。機能は後続パッチで追加されます。';
+    info.innerHTML='<b>Texture Pack system not loaded.</b><br>Please check the console for errors.';
     return;
   }
+  
+  // アクションボタン
   var actions=ce('div','',scroll);
   actions.style.cssText='display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;';
   var uploadBtn=ce('button','oc-btn',actions); uploadBtn.textContent='Upload New (.txt)';
-  uploadBtn.onclick=function(){ if(tpMod._uploadNew) tpMod._uploadNew(); };
+  uploadBtn.onclick=function(){ tp._uploadNew(); };
   var refreshBtn=ce('button','oc-btn secondary',actions); refreshBtn.textContent='Refresh Textures';
-  refreshBtn.onclick=function(){ if(tpMod._refreshSceneTextures) tpMod._refreshSceneTextures().then(function(n){ alert('Refreshed '+n+' textures'); }); };
+  refreshBtn.onclick=function(){ tp._refreshSceneTextures().then(function(n){ alert('Refreshed '+n+' textures'); }); };
   var deactivateBtn=ce('button','oc-btn danger',actions); deactivateBtn.textContent='Deactivate';
-  deactivateBtn.onclick=function(){ if(tpMod._setActivePack) tpMod._setActivePack(null); };
+  deactivateBtn.onclick=function(){ tp._setActivePack(null); refreshList(); };
+  
+  // パック一覧
   var listTitle=ce('div','oc-sec-title',scroll); listTitle.textContent='INSTALLED PACKS';
   var listEl=ce('div','',scroll);
   listEl.style.cssText='display:flex;flex-direction:column;gap:6px;';
+  
   function refreshList(){
     listEl.innerHTML='';
-    if(!tpMod._tdb){ listEl.textContent='Loading...'; return; }
-    tpMod._tdb.all().then(function(packs){
+    tp._tdb.all().then(function(packs){
       if(!packs.length){
         var e=ce('div','oc-info',listEl); e.textContent='No packs yet. Click "Upload New" to add one.';
         return;
       }
       packs.sort(function(a,b){ return (b.createdAt||0)-(a.createdAt||0); });
       packs.forEach(function(p){
-        var isActive=p.id===tpMod._activePackId;
+        var isActive=p.id===tp._activePackId;
         var row=ce('div','oc-row',listEl);
         row.style.cssText='background:#fff;border:1px solid '+(isActive?'#2f6fed':'#e6eef8')+';border-radius:10px;padding:10px 14px;margin-bottom:4px;';
-        var info=ce('div','',row); info.style.flex='1';
-        var nm=ce('div','',info); nm.textContent=p.name; nm.style.cssText='font-size:13px;font-weight:700;color:#1f2937;';
-        var meta=ce('div','',info);
+        var infoBox=ce('div','',row); infoBox.style.flex='1';
+        var nm=ce('div','',infoBox); nm.textContent=p.name; nm.style.cssText='font-size:13px;font-weight:700;color:#1f2937;';
+        var meta=ce('div','',infoBox);
         var cnt=p.pack?Object.keys(p.pack).length:0;
         meta.textContent=cnt+' entries · '+(p.createdAt?new Date(p.createdAt).toLocaleDateString():'?');
         meta.style.cssText='font-size:11px;color:#9aa7bd;margin-top:2px;';
@@ -8343,11 +8351,11 @@ function ocTexturesPage(main){
         }
         var useBtn=ce('button','oc-btn secondary',row); useBtn.textContent=isActive?'Active':'Use';
         useBtn.style.marginLeft='8px';
-        useBtn.onclick=function(){ if(tpMod._setActivePack) tpMod._setActivePack(p.id); refreshList(); };
+        useBtn.onclick=function(){ tp._setActivePack(p.id).then(function(){ refreshList(); }); };
         var delBtn=ce('button','oc-btn danger',row); delBtn.textContent='Delete';
         delBtn.onclick=function(){
           Confirm.open({title:'Delete pack',message:'Delete "'+p.name+'"?',okText:'Delete',danger:true,onOk:function(){
-            tpMod._tdb.del(p.id).then(function(){ if(isActive&&tpMod._setActivePack) tpMod._setActivePack(null); refreshList(); });
+            tp._tdb.del(p.id).then(function(){ if(isActive) tp._setActivePack(null); refreshList(); });
           }});
         };
       });
