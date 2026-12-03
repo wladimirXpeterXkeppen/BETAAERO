@@ -1592,62 +1592,6 @@ body.ac-editing .ac-hud:hover{outline-color:#e8d8a8!important;background:rgba(23
     { id: 'escape', label: 'Menu (Esc)' }
   ];
 
-  /* ============================================================
-     MOD: GUI Theme
-     ============================================================ */
-  const GUI_THEME_CSS = {
-    default: '',
-    aero: AERO_THEME_CSS,
-    moon: MOON_THEME_CSS
-  };
-
-  Mods.reg({
-    id: 'guittheme',
-    name: 'GUI Theme',
-    category: 'Visual',
-    icon: 'svg:palette',
-    description: 'GUI skin selector — Default / Aero / Moon',
-    defaultEnabled: true,
-    settings: [
-      {
-        id: 'theme',
-        type: 'dropdown',
-        label: 'Theme',
-        options: [
-          { value: 'default', label: 'Default' },
-          { value: 'aero',    label: 'Aero' },
-          { value: 'moon',    label: 'Moon' }
-        ],
-        default: 'aero'
-      }
-    ],
-    init() {
-      this._styleEl = null;
-      this._current = null;
-      if (Mods.on('guittheme')) this._apply();
-    },
-    _apply() {
-      const themeId = Mods.gs('guittheme', 'theme', 'aero');
-      if (this._current === themeId && this._styleEl && this._styleEl.isConnected) return;
-      this._remove();
-      const css = GUI_THEME_CSS[themeId];
-      if (!css) { this._current = themeId; return; }
-      this._styleEl = document.createElement('style');
-      this._styleEl.id = 'ac-theme-' + themeId;
-      this._styleEl.textContent = css;
-      document.head.appendChild(this._styleEl);
-      this._current = themeId;
-    },
-    _remove() {
-      if (this._styleEl) { try { this._styleEl.remove(); } catch (_) {} this._styleEl = null; }
-      this._current = null;
-    },
-    apply(enabled) {
-      if (enabled) this._apply();
-      else this._remove();
-    },
-    destroy() { this._remove(); }
-  });
 
   /* ===== MOD: FPS Counter ===== */
   Mods.reg({
