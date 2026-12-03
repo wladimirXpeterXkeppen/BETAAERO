@@ -8573,7 +8573,6 @@ function draw(){
   var subEl=ce('div','oc-me-sub',info); subEl.textContent='MineFun.io';
   var main=ce('div','oc-main',win);
   if(ocNav==='mods') ocModsPage(main);
-  if(ocNav==='mods') ocModsPage(main);
   else if(ocNav==='profiles') ocProfilesPage(main);
   else if(ocNav==='keybinds') ocKeybindsPage(main);
   else if(ocNav==='textures') ocTexturesPage(main);   // ← 追加（Texture Packsページ）
