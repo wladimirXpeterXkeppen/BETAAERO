@@ -1592,7 +1592,131 @@ body.ac-editing .ac-hud:hover{outline-color:#e8d8a8!important;background:rgba(23
     { id: 'escape', label: 'Menu (Esc)' }
   ];
 
-
+/* ===== Texture Pack (GUI統合版) ===== */
+const TexturePack = (() => {
+  const LS_KEY = 'hb3d-active-texture-pack';
+  const tdb = (() => {
+    const N='ac-texpack-db', V=1; let _d=null;
+    const open=()=>{ if(_d) return Promise.resolve(_d); return new Promise((res,rej)=>{ const r=indexedDB.open(N,V); r.onupgradeneeded=e=>{ const db=e.target.result; if(!db.objectStoreNames.contains('packs')) db.createObjectStore('packs',{keyPath:'id'}); }; r.onsuccess=()=>{_d=r.result;res(_d);}; r.onerror=()=>rej(r.error); }); };
+    const stx=m=>open().then(db=>db.transaction('packs',m).objectStore('packs'));
+    const rq=r=>new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});
+    return { put:async v=>rq((await stx('readwrite')).put(v)), get:async id=>rq((await stx('readonly')).get(id)), del:async id=>rq((await stx('readwrite')).delete(id)), all:async()=>rq((await stx('readonly')).getAll()) };
+  })();
+  let _activePackId=null, _activePack={}, _loaded=false;
+  let _originalSrcs=new WeakMap(), _appliedTo=new WeakMap();
+  let _hooksInstalled=false, _srcDesc=null, _origSetAttr=null, _origSetProp=null;
+  function _findOverride(url){
+    if(!_loaded||!url||typeof url!=='string') return null;
+    if(url.startsWith('data:')||url.startsWith('blob:')) return null;
+    const fn=url.split('/').pop().split('?')[0].split('#')[0];
+    if(_activePack[fn]) return _activePack[fn];
+    for(const key in _activePack){ if(url.includes(key)) return _activePack[key]; }
+    return null;
+  }
+  function _installHooks(){
+    if(_hooksInstalled) return; _hooksInstalled=true;
+    try{
+      const desc=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src');
+      if(desc&&desc.set){ _srcDesc=desc;
+        Object.defineProperty(HTMLImageElement.prototype,'src',{ configurable:true, enumerable:desc.enumerable,
+          get(){return desc.get.call(this);},
+          set(value){ if(typeof value==='string'&&value&&!value.startsWith('data:')&&!value.startsWith('blob:')){ try{this.__originalSrc=value;}catch(_){} const rep=_findOverride(value); if(rep) value=rep; } return desc.set.call(this,value); }
+        });
+      }
+    }catch(e){}
+    try{ _origSetAttr=Element.prototype.setAttribute;
+      Element.prototype.setAttribute=function(name,value){ if(name==='src'&&typeof value==='string'&&value&&!value.startsWith('data:')){ try{this.__originalSrc=value;}catch(_){} const rep=_findOverride(value); if(rep) value=rep; } return _origSetAttr.call(this,name,value); };
+    }catch(e){}
+    try{ _origSetProp=CSSStyleDeclaration.prototype.setProperty;
+      CSSStyleDeclaration.prototype.setProperty=function(name,value,priority){ if(typeof value==='string'&&value.includes('url(')&&!value.includes('data:')&&_loaded){ for(const key in _activePack){ if(value.includes(key)){ value='url("'+_activePack[key]+'")'; break; } } } return _origSetProp.call(this,name,value,priority); };
+    }catch(e){}
+  }
+  async function _loadActivePack(){
+    _activePack={}; _loaded=false;
+    if(!_activePackId) return;
+    try{ const entry=await tdb.get(_activePackId); if(entry&&entry.pack&&typeof entry.pack==='object'){ _activePack=entry.pack; _loaded=true; } }catch(e){}
+  }
+  async function _refreshSceneTextures(){
+    if(!_loaded) return 0;
+    const scene=window.AeroClient?.Game?.world()?.threeScene?.scene;
+    if(!scene) return 0;
+    const slots=['map','envMap','alphaMap','normalMap','emissiveMap','roughnessMap','metalnessMap','aoMap','lightMap'];
+    const jobs=[]; let touched=0;
+    scene.traverse(obj=>{
+      if(!obj.isMesh) return;
+      const mats=Array.isArray(obj.material)?obj.material:[obj.material];
+      mats.forEach(m=>{ if(!m) return;
+        slots.forEach(slot=>{
+          const tex=m[slot]; if(!tex||!tex.image) return;
+          let origSrc=null;
+          try{ if(tex.image.__originalSrc) origSrc=tex.image.__originalSrc; else if(tex.image.src&&!tex.image.src.startsWith('data:')) origSrc=tex.image.src; }catch(_){}
+          if(origSrc&&!_originalSrcs.has(tex)) _originalSrcs.set(tex,origSrc);
+          const baseSrc=_originalSrcs.get(tex)||origSrc; if(!baseSrc) return;
+          const rep=_findOverride(baseSrc); const applied=_appliedTo.get(tex);
+          if(rep){
+            if(applied===rep) return; touched++;
+            jobs.push(new Promise(resolve=>{
+              const img=new Image(); img.crossOrigin='anonymous'; img.__originalSrc=baseSrc;
+              img.onload=()=>{ try{ tex.image=img; tex.needsUpdate=true; _appliedTo.set(tex,rep); resolve(1); }catch(_){resolve(0);} };
+              img.onerror=()=>resolve(0); img.src=rep;
+            }));
+          } else if(applied){
+            touched++;
+            jobs.push(new Promise(resolve=>{
+              const img=new Image(); img.crossOrigin='anonymous'; img.__originalSrc=baseSrc;
+              img.onload=()=>{ try{ tex.image=img; tex.needsUpdate=true; _appliedTo.delete(tex); resolve(1); }catch(_){resolve(0);} };
+              img.onerror=()=>resolve(0); img.src=baseSrc;
+            }));
+          }
+        });
+      });
+    });
+    await Promise.all(jobs);
+    return touched;
+  }
+  async function _setActivePack(id){
+    _activePackId=id; _activePack={}; _loaded=false;
+    try{ localStorage.setItem(LS_KEY,id||''); }catch(_){}
+    try{ Config.set('core.texturePackId',id); Config.flush(); }catch(_){}
+    await _loadActivePack();
+    return _refreshSceneTextures().catch(()=>{});
+  }
+  function _readActivePackId(){
+    let id=null;
+    try{ id=localStorage.getItem(LS_KEY); }catch(_){}
+    if(!id){ try{ id=Config.get('core.texturePackId',null); }catch(_){} }
+    return id||null;
+  }
+  async function _uploadNew(){
+    const input=document.createElement('input');
+    input.type='file'; input.accept='.txt,text/plain';
+    input.style.cssText='position:fixed;left:-9999px;';
+    document.body.appendChild(input);
+    input.onchange=async(e)=>{
+      try{ input.remove(); }catch(_){}
+      const file=e.target.files&&e.target.files[0]; if(!file) return;
+      const text=await file.text();
+      const pack={}; let count=0;
+      for(const line of text.split(/\r?\n/)){
+        const idx=line.indexOf('>'); if(idx===-1) continue;
+        const k=line.slice(0,idx).trim(), v=line.slice(idx+1).trim();
+        if(k&&v){ pack[k]=v; count++; }
+      }
+      if(!count){ alert('No valid entries'); return; }
+      const name=file.name.replace(/\.txt$/i,'')||('Pack '+new Date().toLocaleTimeString());
+      const id='pack-'+Date.now()+'-'+Math.random().toString(36).slice(2,8);
+      try{ await tdb.put({id,name,createdAt:Date.now(),size:new Blob([JSON.stringify(pack)]).size,pack}); }catch(err){ alert('Save failed: '+(err.message||err)); return; }
+      await _setActivePack(id);
+      alert('Loaded: '+name+' ('+count+' entries)');
+    };
+    input.click();
+  }
+  _installHooks();
+  const savedId=_readActivePackId();
+  if(savedId){ _activePackId=savedId; _loadActivePack().then(()=>{ if(_loaded) _refreshSceneTextures().catch(()=>{}); }); }
+  return { _tdb:tdb, _activePackId:_activePackId, _activePack:_activePack, _loaded:_loaded,
+    _setActivePack, _readActivePackId, _uploadNew, _refreshSceneTextures, _loadActivePack, _findOverride };
+})();
   /* ===== MOD: FPS Counter ===== */
   Mods.reg({
     id: 'fps', name: 'FPS Counter', category: 'HUD', icon: 'svg:gauge', description: 'Frame rate display', defaultEnabled: true, settings: [],
