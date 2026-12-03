@@ -1,16 +1,6 @@
 /* ============================================================
-   AeroClient v32.4.0 — BETA
-   New in v32.4:
-   - Canvas Resize Fix built into core (fixes white bar after
-     resize / fullscreen when the game caches the old height)
-   - Screenshot: HUD restore bug fixed (MP3 Player / Compass Rose
-     no longer stuck hidden after "hide UI" capture)
-   - Keybinds: removed Debug entry
-   (v32.2: Pixel Editor paint fix under themes, red center crosshair,
-    smooth crosshair size slider, inline stats fix for FPS/CPS/PING)
-   (v32.1: Block Outline , GUI Theme dropdown)
-   (v31.2: TNO integrated, unique per-MOD icons)
-   (v31.1: Toggle knob fix, HUD Editor arrow-key nudge)
+   AeroClient v1.0.0 — Official Release
+   Release: stable public version
    Storage: ac.cfg.v29 (+ .bak) | ac-plugins-db | ac-db
    ============================================================ */
 (function() {
@@ -815,10 +805,10 @@ return {
 
   /* ===== PointerLock ===== */
   const PointerLock = (() => {
-    function isOverlayOpen() { return !!(document.querySelector('.ac-overlay') || document.getElementById('ac-editor')); }
+    function isOverlayOpen() { return !!(document.querySelector('.ac-overlay:not(.ac-closing)') || document.getElementById('ac-editor')); }
     function getGameCanvas() { return document.getElementById('game') || document.querySelector('canvas'); }
     function release() { try { if (document.pointerLockElement) document.exitPointerLock(); } catch (_) {} }
-    function acquire() { const c = getGameCanvas(); if (!c) return; try { c.click(); } catch (_) {} }
+    function acquire() { const c = getGameCanvas(); if (!c) return; try { if (c.requestPointerLock) { const r=c.requestPointerLock(); if (r && typeof r.catch==='function') r.catch(()=>{}); } } catch (_) {} }
     function fixCanvas() { const c = getGameCanvas(); if (!c) return; try { c.dispatchEvent(new Event('resize', { bubbles: true })); } catch (_) {} }
     if (typeof HTMLCanvasElement.prototype.requestPointerLock === 'function') {
       const orig = HTMLCanvasElement.prototype.requestPointerLock;
@@ -829,6 +819,7 @@ return {
     }
     document.addEventListener('pointerlockchange', () => {
       if (isOverlayOpen() && document.pointerLockElement) setTimeout(release, 0);
+      if (document.pointerLockElement) document.documentElement.classList.remove('ac-gui-returning');
     }, true);
     return { release, acquire, fixCanvas, isOverlayOpen };
   })();
@@ -1755,9 +1746,47 @@ _setActivePack, _readActivePackId, _uploadNew, _refreshSceneTextures, _loadActiv
 window.TexturePack = _TP;
 return _TP;
 })();
+  /* ===== Counter custom colors ===== */
+  function acColorWithAlpha(color, alpha) {
+    const a = Math.max(0, Math.min(1, Number(alpha == null ? 1 : alpha)));
+    let h = String(color || '#ffffff').trim();
+    if (/^#[0-9a-f]{3}$/i.test(h)) h = '#' + h.slice(1).split('').map(c => c + c).join('');
+    const m = h.match(/^#([0-9a-f]{6})$/i);
+    if (!m) return h;
+    const n = parseInt(m[1], 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+  }
+  function acApplyCounterColors(el, id) {
+    if (!el) return;
+    const cfg = Config.get('mods.' + id) || {};
+    const text = acColorWithAlpha(cfg.textColor || '#ffffff', cfg.textOpacity == null ? 1 : cfg.textOpacity);
+    const fill = acColorWithAlpha(cfg.fillColor || '#1e1e1e', cfg.fillOpacity == null ? 0.55 : cfg.fillOpacity);
+    const border = acColorWithAlpha(cfg.borderColor || '#000000', cfg.borderOpacity == null ? 1 : cfg.borderOpacity);
+    el.style.setProperty('background-color', fill, 'important');
+    el.style.setProperty('background-image', 'none', 'important');
+    el.style.setProperty('border', '1px solid ' + border, 'important');
+    el.style.setProperty('box-shadow', 'none', 'important');
+    el.style.setProperty('color', text, 'important');
+    el.querySelectorAll('.coord-symbol,.fps-value,.cps-value,.ping-value,.cps-left,.cps-right').forEach(n => {
+      n.style.setProperty('color', text, 'important');
+      n.style.setProperty('text-shadow', 'none', 'important');
+    });
+    const sep = el.querySelector('.cps-separator');
+    if (sep) sep.style.setProperty('border-color', text, 'important');
+  }
+
   /* ===== MOD: FPS Counter ===== */
   Mods.reg({
-    id: 'fps', name: 'FPS Counter', category: 'HUD', icon: 'svg:gauge', description: 'Frame rate display', defaultEnabled: true, settings: [],
+    id: 'fps', name: 'FPS Counter', category: 'HUD', icon: 'svg:gauge', description: 'Frame rate display', defaultEnabled: true, settings: [
+      { id: 'updateInterval', type: 'dropdown', label: 'Update interval', options: [{value:500,label:'0.5 s'},{value:1000,label:'1 s'},{value:2000,label:'2 s'}], default:1000 },
+      { id: 'showLabel', type: 'toggle', label: 'Show FPS label', default:true },
+      { id: 'textColor', type: 'color', label: 'Text color', default: '#ffffff' },
+      { id: 'fillColor', type: 'color', label: 'Fill color', default: '#1e1e1e' },
+      { id: 'borderColor', type: 'color', label: 'Border color', default: '#000000' },
+      { id: 'textOpacity', type: 'slider', label: 'Text opacity', min: 0, max: 1, step: 0.05, default: 1 },
+      { id: 'fillOpacity', type: 'slider', label: 'Fill opacity', min: 0, max: 1, step: 0.05, default: 0.55 },
+      { id: 'borderOpacity', type: 'slider', label: 'Border opacity', min: 0, max: 1, step: 0.05, default: 1 }
+    ],
     init() {
       const st = this;
       st._el = null; st._value = 0; st._frames = 0; st._last = 0; st._raf = 0; st._running = false;
@@ -1765,7 +1794,7 @@ return _TP;
         if (!Mods.on('fps')) { st._raf = 0; st._running = false; return; }
         st._raf = requestAnimationFrame(loop);
         st._frames++;
-        if (now - st._last >= 1000) {
+        if (now - st._last >= (Number(Mods.gs('fps','updateInterval',1000)) || 1000)) {
           st._value = Math.round(st._frames * 1000 / (now - st._last));
           st._frames = 0; st._last = now;
           if (st._el) { const v = st._el.querySelector('.fps-value'); if (v && v.textContent !== String(st._value)) v.textContent = st._value; }
@@ -1777,13 +1806,14 @@ return _TP;
         if (!Mods.on('fps')) { if (st._el) { st._el.remove(); st._el = null; } return; }
         const stats = document.querySelector('.chat .stats');
         if (!stats) return;
-        if (stats.querySelector('.ac-hud-fps')) { st._el = stats.querySelector('.ac-hud-fps'); return; }
+        if (stats.querySelector('.ac-hud-fps')) { st._el = stats.querySelector('.ac-hud-fps'); var existingLabel=st._el.querySelector('.coord-symbol'); if(existingLabel) existingLabel.style.display=Mods.gs('fps','showLabel',true)?'':'none'; acApplyCounterColors(st._el,'fps'); return; }
         const el = document.createElement('div');
         el.className = 'ac-hud-fps';
         el.innerHTML = '<span class="coord-symbol">FPS</span><span class="fps-value">0</span>';
         el.querySelector('.fps-value').textContent = st._value;
+        var lab=el.querySelector('.coord-symbol'); if(lab) lab.style.display=Mods.gs('fps','showLabel',true)?'':'none';
         stats.appendChild(el);
-        st._el = el;
+        st._el = el; acApplyCounterColors(el,'fps');
       }, 400);
       st._start();
     },
@@ -1793,29 +1823,53 @@ return _TP;
 
   /* ===== MOD: CPS Counter ===== */
   Mods.reg({
-    id: 'cps', name: 'CPS Counter', category: 'HUD', icon: 'svg:mouseClick', description: 'Click per second', defaultEnabled: true, settings: [],
+    id: 'cps', name: 'CPS Counter', category: 'HUD', icon: 'svg:mouseClick', description: 'Click per second', defaultEnabled: true, settings: [
+      { id:'displayMode', type:'dropdown', label:'Display mode', options:[{value:'combined',label:'Combined (L+R)'},{value:'separate',label:'Separate (13|0)'},{value:'left',label:'Left click only'},{value:'right',label:'Right click only'}], default:'separate' },
+      { id:'showLabel', type:'toggle', label:'Show CPS label', default:true },
+      { id: 'textColor', type: 'color', label: 'Text color', default: '#ffffff' },
+      { id: 'fillColor', type: 'color', label: 'Fill color', default: '#1e1e1e' },
+      { id: 'borderColor', type: 'color', label: 'Border color', default: '#000000' },
+      { id: 'textOpacity', type: 'slider', label: 'Text opacity', min: 0, max: 1, step: 0.05, default: 1 },
+      { id: 'fillOpacity', type: 'slider', label: 'Fill opacity', min: 0, max: 1, step: 0.05, default: 0.55 },
+      { id: 'borderOpacity', type: 'slider', label: 'Border opacity', min: 0, max: 1, step: 0.05, default: 1 }
+    ],
     init() {
+      if (Config.get('mods.cps.displayMode') === 'left') Config.set('mods.cps.displayMode','separate');
       const st = this;
       st._el = null;
       st._loop = setInterval(() => {
         if (!Mods.on('cps')) return;
         if (!st._el) return;
         const cps = Input.cpsNow();
-        const v = st._el.querySelector('.cps-value');
-        const nv = String(cps.left);
-        if (v && v.textContent !== nv) v.textContent = nv;
+        const mode = Mods.gs('cps','displayMode','left');
+        const label = st._el.querySelector('.coord-symbol');
+        const value = st._el.querySelector('.cps-value');
+        if(label) label.style.display=Mods.gs('cps','showLabel',true)?'':'none';
+        if (value) {
+          if (mode === 'separate') {
+            value.innerHTML = '<span class="cps-left"></span><span class="cps-separator" aria-hidden="true"></span><span class="cps-right"></span>';
+            value.querySelector('.cps-left').textContent = String(cps.left);
+            value.querySelector('.cps-right').textContent = String(cps.right);
+          } else {
+            const nv = mode === 'combined' ? String(cps.left + cps.right) : mode === 'right' ? String(cps.right) : String(cps.left);
+            if (value.textContent !== nv) value.textContent = nv;
+          }
+        }
+        acApplyCounterColors(st._el,'cps');
         Input.prune();
       }, 100);
       st._inject = setInterval(() => {
         if (!Mods.on('cps')) { if (st._el) { st._el.remove(); st._el = null; } return; }
         const stats = document.querySelector('.chat .stats');
         if (!stats) return;
-        if (stats.querySelector('.ac-hud-cps')) { st._el = stats.querySelector('.ac-hud-cps'); return; }
+        if (stats.querySelector('.ac-hud-cps')) { st._el = stats.querySelector('.ac-hud-cps'); acApplyCounterColors(st._el,'cps'); return; }
         const el = document.createElement('div');
         el.className = 'ac-hud-cps';
-        el.innerHTML = '<span class="coord-symbol">CPS</span><span class="cps-value">0</span>';
+        el.innerHTML = '<span class="coord-symbol">CPS</span><span class="cps-value"><span class="cps-left">0</span><span class="cps-separator" aria-hidden="true"></span><span class="cps-right">0</span></span>';
+        el.querySelector('.cps-value').style.cssText = 'display:inline-flex;align-items:center;gap:0;line-height:1;';
+        el.querySelector('.cps-separator').style.cssText = 'display:inline-block;width:0;height:.78em;border-left:1px solid currentColor;opacity:.58;margin:0 6px;flex:0 0 0;align-self:center;';
         stats.appendChild(el);
-        st._el = el;
+        st._el = el; acApplyCounterColors(el,'cps');
       }, 400);
     },
     apply() {},
@@ -1828,7 +1882,13 @@ return _TP;
     settings: [
       { id: 'pingInterval', type: 'slider', label: 'Probe interval (ms)', min: 1000, max: 10000, step: 500, default: 3000 },
       { id: 'goodThreshold', type: 'slider', label: 'Good (ms)', min: 20, max: 300, step: 10, default: 60 },
-      { id: 'midThreshold', type: 'slider', label: 'Mid (ms)', min: 50, max: 500, step: 10, default: 150 }
+      { id: 'midThreshold', type: 'slider', label: 'Mid (ms)', min: 50, max: 500, step: 10, default: 150 },
+      { id: 'textColor', type: 'color', label: 'Text color', default: '#ffffff' },
+      { id: 'fillColor', type: 'color', label: 'Fill color', default: '#1e1e1e' },
+      { id: 'borderColor', type: 'color', label: 'Border color', default: '#000000' },
+      { id: 'textOpacity', type: 'slider', label: 'Text opacity', min: 0, max: 1, step: 0.05, default: 1 },
+      { id: 'fillOpacity', type: 'slider', label: 'Fill opacity', min: 0, max: 1, step: 0.05, default: 0.55 },
+      { id: 'borderOpacity', type: 'slider', label: 'Border opacity', min: 0, max: 1, step: 0.05, default: 1 }
     ],
     init() {
       const st = this;
@@ -1843,6 +1903,7 @@ return _TP;
         if (ms < st._good) st._el.classList.add('good');
         else if (ms < st._mid) st._el.classList.add('mid');
         else st._el.classList.add('bad');
+        acApplyCounterColors(st._el,'ping');
       };
       st._render = render;
       if (!window.__acPingHooked) {
@@ -1887,12 +1948,12 @@ return _TP;
         if (!Mods.on('ping')) { if (st._el) { st._el.remove(); st._el = null; } return; }
         const stats = document.querySelector('.chat .stats');
         if (!stats) return;
-        if (stats.querySelector('.ac-hud-ping')) { st._el = stats.querySelector('.ac-hud-ping'); return; }
+        if (stats.querySelector('.ac-hud-ping')) { st._el = stats.querySelector('.ac-hud-ping'); acApplyCounterColors(st._el,'ping'); return; }
         const el = document.createElement('div');
         el.className = 'ac-hud-ping';
         el.innerHTML = '<span class="coord-symbol">PING</span><span class="ping-value">0</span>';
         stats.appendChild(el);
-        st._el = el;
+        st._el = el; acApplyCounterColors(el,'ping');
       }, 400);
     },
     apply(enabled) { if (enabled && this._startProbe) this._startProbe(); },
@@ -3107,7 +3168,7 @@ return _TP;
       { value: 'uk',    label: 'Ukrainian' }
     ];
     const LANG_SHORT = { ja:'JA', en:'EN', zh:'ZH', 'zh-tw':'ZH-TW', ko:'KO', es:'ES', fr:'FR', de:'DE', ru:'RU', pt:'PT', it:'IT', ar:'AR', hi:'HI', th:'TH', vi:'VI', id:'ID', tr:'TR', nl:'NL', pl:'PL', sv:'SV', uk:'UK' };
-    const LANG_NATIVE = { ja:'日本語', en:'English', zh:'中文', 'zh-tw':'中文(繁)', ko:'한국어', es:'Español', fr:'Français', de:'Deutsch', ru:'Русский', pt:'Português', it:'Italiano', vi:'Tiếng Việt', th:'ไทย', tr:'Türkçe', ar:'العربية', hi:'हिन्दी', id:'Bahasa Indonesia', nl:'Nederlands', pl:'Polski', sv:'Svenska', uk:'Українська' };
+    const LANG_NATIVE = { ja:'Japanese', en:'English', zh:'Chinese (Simplified)', 'zh-tw':'Chinese (Traditional)', ko:'Korean', es:'Spanish', fr:'French', de:'German', ru:'Russian', pt:'Portuguese', it:'Italian', vi:'Vietnamese', th:'Thai', tr:'Turkish', ar:'Arabic', hi:'Hindi', id:'Indonesian', nl:'Dutch', pl:'Polish', sv:'Swedish', uk:'Ukrainian' };
 
     /* ---- Helpers ---- */
     const cfg = (k, d) => Mods.gs(MOD_ID, k, d);
@@ -3222,7 +3283,7 @@ return _TP;
       const hasJa = /[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9faf]/.test(text);
       return hasJa ? 'en' : 'ja';
     }
-// Betaaero (1).txt の detectLangLocal 関数を以下のように置換
+// Replace the local language-detection helper
 
 function detectLangLocal(text) {
 // 日本語（ひらがな・カタカナ）
@@ -3805,26 +3866,26 @@ return 'en';
         { id: 'inputMode',          type: 'dropdown', label: '  Send target language',         options: LANGS, default: 'auto' },
         { id: 'sendStylePreset',    type: 'dropdown', label: '  Send style', options: [
           { value: 'default',  label: 'Default' },
-          { value: 'casual',   label: 'Casual (タメ口)' },
-          { value: 'polite',   label: 'Polite (敬語)' },
-          { value: 'gamer',    label: 'Gamer (ガチ勢)' },
-          { value: 'tsundere', label: 'Tsundere (ツンデレ)' },
-          { value: 'kawaii',   label: 'Kawaii (かわいい)' },
-          { value: 'chuuni',   label: 'Chuuni (中二病)' },
-          { value: 'butler',   label: 'Butler (執事)' },
-          { value: 'kansai',   label: 'Kansai (関西弁)' },
-          { value: 'kyoto',    label: 'Kyoto (京都弁)' },
-          { value: 'tohoku',   label: 'Tohoku (東北弁)' },
-          { value: 'cat',      label: 'Cat (猫)' },
-          { value: 'robot',    label: 'Robot (ロボ)' },
+          { value: 'casual',   label: 'Casual' },
+          { value: 'polite',   label: 'Polite' },
+          { value: 'gamer',    label: 'Gamer' },
+          { value: 'tsundere', label: 'Tsundere' },
+          { value: 'kawaii',   label: 'Cute' },
+          { value: 'chuuni',   label: 'Chuunibyou' },
+          { value: 'butler',   label: 'Butler' },
+          { value: 'kansai',   label: 'Kansai dialect' },
+          { value: 'kyoto',    label: 'Kyoto dialect' },
+          { value: 'tohoku',   label: 'Tohoku dialect' },
+          { value: 'cat',      label: 'Cat' },
+          { value: 'robot',    label: 'Robot' },
           { value: 'pirate',   label: 'Pirate' },
-          { value: 'yakuza',   label: 'Yakuza (ヤクザ)' }
+          { value: 'yakuza',   label: 'Yakuza' }
         ], default: 'default' },
         { id: 'sendExtraStyle',     type: 'text',     label: '  Send extra style',             default: '' },
         { id: 'receiveMode',        type: 'dropdown', label: 'Receive target language',        options: LANGS, default: 'auto' },
         { id: 'skipSystemMessages', type: 'toggle',   label: 'Skip system messages',           default: true },
         { id: 'provider',           type: 'dropdown', label: 'Provider', options: [
-          { value: 'google',         label: 'Google (直)' },
+          { value: 'google',         label: 'Google (Direct)' },
           { value: 'proxy',          label: 'Cloudflare Worker (LLM)' },
           { value: 'simplytranslate',label: 'SimplyTranslate' }
         ], default: 'google' },
@@ -3832,20 +3893,20 @@ return 'en';
         { id: 'contextSize',        type: 'slider',   label: 'Context size',                   min: 0, max: 20, step: 1, default: 5 },
         { id: 'stylePreset',        type: 'dropdown', label: 'Receive style', options: [
           { value: 'default',  label: 'Default' },
-          { value: 'casual',   label: 'Casual (タメ口)' },
-          { value: 'polite',   label: 'Polite (敬語)' },
-          { value: 'gamer',    label: 'Gamer (ガチ勢)' },
-          { value: 'tsundere', label: 'Tsundere (ツンデレ)' },
-          { value: 'kawaii',   label: 'Kawaii (かわいい)' },
-          { value: 'chuuni',   label: 'Chuuni (中二病)' },
-          { value: 'butler',   label: 'Butler (執事)' },
-          { value: 'kansai',   label: 'Kansai (関西弁)' },
-          { value: 'kyoto',    label: 'Kyoto (京都弁)' },
-          { value: 'tohoku',   label: 'Tohoku (東北弁)' },
-          { value: 'cat',      label: 'Cat (猫)' },
-          { value: 'robot',    label: 'Robot (ロボ)' },
+          { value: 'casual',   label: 'Casual' },
+          { value: 'polite',   label: 'Polite' },
+          { value: 'gamer',    label: 'Gamer' },
+          { value: 'tsundere', label: 'Tsundere' },
+          { value: 'kawaii',   label: 'Cute' },
+          { value: 'chuuni',   label: 'Chuunibyou' },
+          { value: 'butler',   label: 'Butler' },
+          { value: 'kansai',   label: 'Kansai dialect' },
+          { value: 'kyoto',    label: 'Kyoto dialect' },
+          { value: 'tohoku',   label: 'Tohoku dialect' },
+          { value: 'cat',      label: 'Cat' },
+          { value: 'robot',    label: 'Robot' },
           { value: 'pirate',   label: 'Pirate' },
-          { value: 'yakuza',   label: 'Yakuza (ヤクザ)' }
+          { value: 'yakuza',   label: 'Yakuza' }
         ], default: 'default' },
         { id: 'extraStyle',         type: 'text',     label: '  Receive extra style',          default: '' },
         { id: 'customPromptEnabled',type: 'toggle',   label: 'Use custom prompt',              default: false },
@@ -4103,6 +4164,110 @@ return 'en';
   document.addEventListener('keydown',on,true);
   document.addEventListener('keyup',on,true);
 })();
+  /* ===== MOD: CleanUI ===== */
+  Mods.reg({
+    id: 'cleanui', name: 'CleanUI', category: 'Visual', icon: 'svg:sparkles', description: 'Hide in-game images/key prompts/lootboxes', defaultEnabled: true,
+    settings: [
+      { id: 'hideImages', type: 'toggle', label: 'Hide images', default: true },
+      { id: 'hideKeyPrompt', type: 'toggle', label: 'Hide key prompts', default: true },
+      { id: 'hideLootbox', type: 'toggle', label: 'Hide lootboxes', default: true },
+      { id: 'hideTopRight', type: 'toggle', label: 'Hide top-right notices', default: true }
+    ],
+    init() {
+      const st = this;
+      st._style = null; st._obs = null; st._hidden = []; st._on = false;
+      const IMGS = ['animation-C5etqHxM.png', 'shopIcon-D024l2NJ.webp', 'pause-BbhhZXQ9.png', 'camera-DFV3d_Lh.png', 'lootbox-bg-DWF2NVEz.webp', 'reward-video-CNh913Nx.png', 'lootbox-kkoFLEhg.png'];
+      const KP = ['.key-prompt-wrapper', '[class*="key-prompt-wrapper"]', '[class*="key-prompt"]', '[class*="key-hint"]', '[class*="keybind-hint"]', '[class*="controls-hint"]'];
+      const LB = ['.lootbox-wrapper.ad-lootbox', '.ad-lootbox', '[class*="ad-lootbox"]'];
+      const css = s => {
+        let o = '';
+        if (s.hideImages) IMGS.forEach(n => { const e = n.replace(/\./g, '\\.'); o += 'img[src*="' + e + '"],img[src*="' + n + '"]{display:none!important;visibility:hidden!important;opacity:0!important;width:0!important;height:0!important;pointer-events:none!important;}'; });
+        if (s.hideKeyPrompt) KP.forEach(sel => { o += sel + '{display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important;}'; });
+        if (s.hideLootbox) LB.forEach(sel => { o += sel + '{display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important;}'; });
+        return o;
+      };
+      const isOwnUI = el => {
+        if (!el || el.nodeType !== 1) return true;
+        if (el.id && el.id.startsWith('ac-')) return true;
+        if (el.id === 'ac-toast') return true;
+        const cl = el.classList;
+        if (cl && (cl.contains('ac-overlay') || cl.contains('ac-window') || cl.contains('ac-modal-mask') || cl.contains('ac-modal') || cl.contains('ac-confirm') || cl.contains('ac-hud') || cl.contains('ac-editor-bar') || cl.contains('ac-editor-hint') || cl.contains('ac-card') || cl.contains('ac-brand') || cl.contains('ac-head') || cl.contains('ac-body') || cl.contains('ac-side') || cl.contains('ac-main') || cl.contains('ac-detail'))) return true;
+        try { if (el.closest && el.closest('.ac-overlay,.ac-modal-mask,#ac-hud-root,#ac-editor,.ac-toast')) return true; } catch (_) {}
+        return false;
+      };
+      const findTR = () => {
+        const out = [];
+        const kids = document.body.children;
+        for (let i = 0; i < kids.length; i++) {
+          const e = kids[i];
+          if (e.tagName === 'SCRIPT' || e.tagName === 'STYLE' || e.tagName === 'IFRAME' || e.tagName === 'CANVAS') continue;
+          if (isOwnUI(e)) continue;
+          const r = e.getBoundingClientRect();
+          if (r.width > 0 && r.width < 150 && r.height < 80 && r.top < 60 && (r.left + r.width) > innerWidth - 150) out.push(e);
+        }
+        return out;
+      };
+      const checkNode = root => {
+        if (!root || root.nodeType !== 1) return;
+        if (isOwnUI(root)) return;
+        const s = Config.get('mods.cleanui') || {};
+        if (s.hideImages && root.tagName === 'IMG') {
+          const src = root.src || '';
+          if (IMGS.some(n => src.indexOf(n) >= 0)) { if (st._hidden.indexOf(root) < 0) { root.dataset.acOrig = root.style.display || ''; root.style.display = 'none'; st._hidden.push(root); } }
+        }
+        if (s.hideImages && root.querySelectorAll) {
+          const imgs = root.querySelectorAll('img');
+          for (let i = 0; i < imgs.length; i++) {
+            const img = imgs[i];
+            const src = img.src || '';
+            if (IMGS.some(n => src.indexOf(n) >= 0)) { if (st._hidden.indexOf(img) < 0) { img.dataset.acOrig = img.style.display || ''; img.style.display = 'none'; st._hidden.push(img); } }
+          }
+        }
+        if (s.hideTopRight) {
+          const r = root.getBoundingClientRect();
+          if (r.width > 0 && r.width < 150 && r.height < 80 && r.top < 60 && (r.left + r.width) > innerWidth - 150) {
+            if (st._hidden.indexOf(root) < 0) { root.dataset.acOrig = root.style.display || ''; root.style.display = 'none'; st._hidden.push(root); }
+          }
+        }
+      };
+      st._apply = () => {
+        const s = Config.get('mods.cleanui') || {};
+        if (!st._style) { st._style = document.createElement('style'); st._style.id = 'ac-cleanui'; document.head.appendChild(st._style); }
+        const nc = css(s);
+        if (st._style.textContent !== nc) st._style.textContent = nc;
+        if (s.hideTopRight) findTR().forEach(e => { if (st._hidden.indexOf(e) < 0) { e.dataset.acOrig = e.style.display || ''; e.style.display = 'none'; st._hidden.push(e); } });
+        if (s.hideImages) document.querySelectorAll('img').forEach(img => {
+          if (isOwnUI(img)) return;
+          const src = img.src || '';
+          if (IMGS.some(n => src.indexOf(n) >= 0)) { if (st._hidden.indexOf(img) < 0) { img.dataset.acOrig = img.style.display || ''; img.style.display = 'none'; st._hidden.push(img); } }
+        });
+        if (!st._obs) {
+          st._obs = new MutationObserver(ms => {
+            if (!st._on) return;
+            for (let i = 0; i < ms.length; i++) {
+              const m = ms[i];
+              for (let j = 0; j < m.addedNodes.length; j++) checkNode(m.addedNodes[j]);
+            }
+          });
+          st._obs.observe(document.body, { childList: true, subtree: true });
+        }
+      };
+      st._clear = () => {
+        if (st._style) { st._style.remove(); st._style = null; }
+        st._hidden.forEach(e => { if (e.dataset && e.dataset.acOrig !== undefined) { e.style.display = e.dataset.acOrig; delete e.dataset.acOrig; } });
+        st._hidden = [];
+        if (st._obs) { st._obs.disconnect(); st._obs = null; }
+      };
+    },
+    apply(enabled) {
+      const st = this;
+      if (enabled) { if (!st._on) { st._on = true; st._apply(); } }
+      else { if (st._on) { st._on = false; st._clear(); } }
+    },
+    destroy() { this._clear && this._clear(); }
+  });
+
+
   /* ===== MOD: Crosshair (v32.2: smooth size) ===== */
   Mods.reg({
     id: 'crosshair', name: 'Crosshair', category: 'Gameplay', icon: 'svg:crosshair', description: 'Crosshair-center ray targeting (perf-optimized, smooth scale)', defaultEnabled: false,
@@ -4364,464 +4529,7 @@ return 'en';
     }
   });
 
-/* ===== MOD: Hitbox 3D (Three.js renderer hook) ===== */
-(function() {
-  const MOD_ID = 'hitbox';
-  const DEFAULTS = {
-    showSelf: false, showPlayers: true, showMobs: true, hideSpectators: true, onlyTarget: false,
-    lineWidthPx: 2, referenceDistance: 5, opacity: 0.95,
-    colorSelf: '#ffcc00', colorNormal: '#ffffff', colorAiming: '#ffcc00', colorReach: '#ff2222',
-    reachDistance: 3.0, debugLog: false
-  };
-
-  const unwrap = (o) => { let c=o; for(let i=0;i<10;i++){const r=c&&(c.__v_raw||c._rawValue); if(!r||r===c)break; c=r;} return c; };
-  const toInt = (hex) => { if (typeof hex!=='string') return 0xffffff; return parseInt(hex.replace('#',''),16)||0xffffff; };
-  const rndId = () => Math.random().toString(36).slice(2);
-
-  function extractClasses(root) {
-    let BG, BA, Mesh, Mat, Scene;
-    const q = [root];
-    while (q.length) {
-      let r; try { r = unwrap(q.shift()); } catch(_) { continue; }
-      if (!r) continue;
-      if (r.isMesh && !Mesh) Mesh = r.constructor;
-      if (r.isScene && !Scene) Scene = r.constructor;
-      try {
-        const g = r.geometry;
-        if (g && g.constructor) {
-          const t = new (g.constructor)();
-          if (t.isBufferGeometry && !t.isInstancedBufferGeometry) BG = g.constructor;
-          try { t.dispose?.(); } catch(_) {}
-          if (g.attributes) for (const k in g.attributes) {
-            if (g.attributes[k]?.constructor) { BA = g.attributes[k].constructor; break; }
-          }
-        }
-      } catch(_) {}
-      try {
-        const m = Array.isArray(r.material) ? r.material[0] : r.material;
-        if (m?.type === 'MeshBasicMaterial') Mat = m.constructor;
-      } catch(_) {}
-      try { r.children?.forEach?.(c => q.push(c)); } catch(_) {}
-    }
-    return { BG, BA, Mesh, Mat, Scene };
-  }
-
-  function makeEdgesGeometry(cls) {
-    const geo = new cls.BG();
-    const positions = new Float32Array(12 * 8 * 3);
-    const indices = new Uint16Array(12 * 36);
-    let i = 0;
-    for (let b = 0; b < 12; b++) {
-      const base = b * 8;
-      for (const v of [0,1,2, 0,2,3, 4,5,6, 4,6,7, 0,1,5, 0,5,4, 2,3,7, 2,7,6, 0,3,7, 0,7,4, 1,2,6, 1,6,5]) indices[i++] = base + v;
-    }
-    geo.setAttribute('position', new cls.BA(positions, 3));
-    geo.setIndex(new cls.BA(indices, 1));
-    try { geo.computeBoundingSphere?.(); } catch(_) {}
-    return geo;
-  }
-
-  function updateEdgesGeometry(geo, pos, hb, yOffset, worldThickness) {
-    const arr = geo.attributes.position.array;
-    const minX = pos.x - hb.w/2, maxX = pos.x + hb.w/2;
-    const minY = pos.y + yOffset,      maxY = pos.y + yOffset + hb.h;
-    const minZ = pos.z - hb.d/2, maxZ = pos.z + hb.d/2;
-    const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, cz = (minZ + maxZ) * 0.5;
-    const halfW = (maxX - minX) * 0.5, halfH = (maxY - minY) * 0.5, halfD = (maxZ - minZ) * 0.5;
-    const t = Math.max(0.0005, worldThickness);
-    let off = 0;
-    const writeBox = (bx, by, bz, sx, sy, sz) => {
-      for (const [dx, dy, dz] of [
-        [-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],
-        [-1,-1, 1],[1,-1, 1],[1,1, 1],[-1,1, 1]
-      ]) {
-        arr[off++] = bx + dx * sx;
-        arr[off++] = by + dy * sy;
-        arr[off++] = bz + dz * sz;
-      }
-    };
-    for (const [y, z] of [[maxY, maxZ],[maxY, minZ],[minY, maxZ],[minY, minZ]]) writeBox(cx, y, z, halfW + t, t, t);
-    for (const [x, z] of [[maxX, maxZ],[minX, maxZ],[maxX, minZ],[minX, minZ]]) writeBox(x, cy, z, t, halfH + t, t);
-    for (const [x, y] of [[maxX, maxY],[minX, maxY],[maxX, minY],[minX, minY]]) writeBox(x, y, cz, t, t, halfD + t);
-    geo.attributes.position.needsUpdate = true;
-    try { geo.computeBoundingSphere?.(); } catch(_) {}
-  }
-
-  function readPos(p) {
-    if (!p) return null;
-    try { const lp = p.physicsPosComp?.lerpPosTo; if (lp && typeof lp.x==='number' && isFinite(lp.x)) return {x:+lp.x,y:+lp.y,z:+lp.z}; } catch(_) {}
-    try { const pos = p.threeObject?.position; if (pos && typeof pos.x==='number' && isFinite(pos.x)) return {x:+pos.x,y:+pos.y,z:+pos.z}; } catch(_) {}
-    try { const pos = p.model?.position || p._model?.position || p.position; if (pos && typeof pos.x==='number' && isFinite(pos.x)) return {x:+pos.x,y:+pos.y,z:+pos.z}; } catch(_) {}
-    return null;
-  }
-  function readHitbox(p) {
-    try {
-      const hb = p.mobRawData?.hitboxData;
-      if (hb && typeof hb.width==='number') {
-        let yOff = 0;
-        try { const g = hb.getHitbox?.(); if (g) yOff = g.hitboxMinYOffset || 0; } catch(_) {}
-        return { w: hb.width, h: hb.height || 1.8, d: hb.depth || hb.width, yOff };
-      }
-    } catch(_) {}
-    return { w: 0.6, h: 1.8, d: 0.6, yOff: 0 };
-  }
-  const sVal = (v) => { try { return v==null?'':String(typeof v==='object'?(v.name||v.id||v.type||''):v).toLowerCase(); } catch(_) { return ''; } };
-
-  function isSpectator(p) {
-    if (!p) return true;
-    const chk = (fn) => { try { return fn(); } catch(_) { return false; } };
-    if (chk(() => p.isAlive === false)) return true;
-    if (chk(() => p.alive === false)) return true;
-    if (chk(() => p.dead === true || p.isDead === true)) return true;
-    if (chk(() => p.isSpectator === true)) return true;
-    if (chk(() => p.spectating === true || p.isSpectating === true)) return true;
-    if (chk(() => typeof p.health === 'number' && p.health <= 0)) return true;
-    if (chk(() => typeof p.hp === 'number' && p.hp <= 0)) return true;
-    const gm = chk(() => sVal(p.gameMode)) || '';
-    if (gm.includes('spectat') || gm === 'dead') return true;
-    const role = chk(() => sVal(p.role)) || '';
-    if (role.includes('spectat')) return true;
-    return false;
-  }
-
-  function rayAABB(ox,oy,oz,dx,dy,dz,minX,minY,minZ,maxX,maxY,maxZ,far) {
-    let tmin=0, tmax=far;
-    for (const [o,d,mn,mx] of [[ox,dx,minX,maxX],[oy,dy,minY,maxY],[oz,dz,minZ,maxZ]]) {
-      if (Math.abs(d)<1e-9) { if (o<mn || o>mx) return -1; }
-      else {
-        let t1=(mn-o)/d, t2=(mx-o)/d;
-        if (t1>t2) { const t=t1; t1=t2; t2=t; }
-        if (t1>tmin) tmin=t1;
-        if (t2<tmax) tmax=t2;
-        if (tmin>tmax) return -1;
-      }
-    }
-    return tmax<0?-1:tmin;
-  }
-
-  Mods.reg({
-    id: MOD_ID,
-    name: 'Hitbox 3D',
-    category: 'Gameplay',
-    icon: 'svg:boundingBox',
-    description: '3D hitboxes (normal=white / aimed=yellow / in-reach=red)',
-    defaultEnabled: false,
-    settings: [
-      { id: 'showSelf',       type: 'toggle', label: 'Show self',                     default: false },
-      { id: 'showPlayers',    type: 'toggle', label: 'Show players',                  default: true },
-      { id: 'showMobs',       type: 'toggle', label: 'Show mobs',                     default: true },
-      { id: 'hideSpectators', type: 'toggle', label: 'Hide spectators / dead',        default: true },
-      { id: 'onlyTarget',     type: 'toggle', label: 'Only show aimed target',        default: false },
-      { id: 'lineWidthPx',       type: 'slider', label: 'Line width (px at ref. distance)', min: 1, max: 8, step: 1, default: 2 },
-      { id: 'referenceDistance', type: 'slider', label: '  Reference distance (m)',   min: 1, max: 30, step: 1, default: 5 },
-      { id: 'opacity',        type: 'slider', label: 'Opacity',                       min: 0.2, max: 1, step: 0.05, default: 0.95 },
-      { id: 'colorSelf',      type: 'color',  label: 'Self color',                    default: '#ffcc00' },
-      { id: 'colorNormal',    type: 'color',  label: 'Normal color',                  default: '#ffffff' },
-      { id: 'colorAiming',    type: 'color',  label: 'Aiming color (out of reach)',   default: '#ffcc00' },
-      { id: 'colorReach',     type: 'color',  label: 'In-reach color',                default: '#ff2222' },
-      { id: 'reachDistance',  type: 'slider', label: 'Reach distance (m)',            min: 1, max: 8, step: 0.1, default: 3.0 },
-      { id: 'debugLog',       type: 'toggle', label: 'Debug log',                     default: false }
-    ],
-
-    init() {
-      const st = this;
-      Object.assign(st, {
-        _ready: false, _renderer: null, _origRender: null, _hookedFn: null,
-        _injecting: false, _classes: null, _overlay: null,
-        _meshes: new Map(), _gameScene: null, _warned: false,
-        _matCache: new Map(), _lastLogTime: 0, _polling: false, _pollRaf: 0,
-        _renderCount: 0, _syncCount: 0
-      });
-
-      st._getCfg = () => {
-        try { const c = Config.get('mods.' + MOD_ID, null); if (c && typeof c === 'object') return c; } catch(_) {}
-        const fb = {};
-        for (const k in DEFAULTS) {
-          try { fb[k] = Mods.gs(MOD_ID, k, DEFAULTS[k]); } catch(_) { fb[k] = DEFAULTS[k]; }
-        }
-        return fb;
-      };
-      st._log = (...a) => { try { if (st._getCfg().debugLog) console.log('[Hitbox3D]', ...a); } catch(_) {} };
-
-      st._getMat = (colorInt, baseOp, alphaFactor) => {
-        const alpha = Math.max(0.05, Math.min(1, alphaFactor));
-        const bucket = Math.round(alpha * 20) / 20;
-        const key = colorInt + '_' + bucket.toFixed(2) + '_' + baseOp.toFixed(2);
-        let m = st._matCache.get(key);
-        if (m) return m;
-        m = new st._classes.Mat({
-          color: colorInt,
-          depthTest: true, depthWrite: false,
-          transparent: true, opacity: bucket * baseOp,
-          side: 2, fog: false
-        });
-        st._matCache.set(key, m);
-        return m;
-      };
-      st._clearMatCache = () => { st._matCache.forEach(m => { try { m.dispose?.(); } catch(_) {} }); st._matCache.clear(); };
-
-      st._tryInit = () => {
-        try {
-          const gw = Game.world();
-          if (!gw?.threeScene) return false;
-          const r = unwrap(gw.threeScene.renderer);
-          const s = unwrap(gw.threeScene.scene);
-          if (!r || !s || typeof r.render !== 'function') return false;
-          if (st._renderer && st._renderer !== r) {
-            if (st._renderer.render === st._hookedFn) { try { st._renderer.render = st._origRender; } catch(_) {} }
-            st._origRender = null; st._hookedFn = null;
-          }
-          if (!st._classes) {
-            st._classes = extractClasses(s);
-            if (!st._classes.BG || !st._classes.BA || !st._classes.Mesh || !st._classes.Mat || !st._classes.Scene) {
-              st._classes = null; return false;
-            }
-            st._overlay = new st._classes.Scene();
-          }
-          st._renderer = r; st._gameScene = s;
-          if (!st._hookedFn) {
-            const rendererRef = r;
-            st._origRender = r.render.bind(r);
-            st._hookedFn = function(scene, camera, ...rest) {
-              const rawScene = unwrap(scene);
-              const ret = st._origRender(scene, camera, ...rest);
-              const gw2 = Game.world();
-              const curScene = gw2?.threeScene ? unwrap(gw2.threeScene.scene) : null;
-              if (curScene && rawScene === curScene) st._gameScene = curScene;
-              if (rawScene === st._gameScene && !st._injecting && Mods.on(MOD_ID)) {
-                try { st._sync(camera, rendererRef); }
-                catch(e) { if (!st._warned) { console.warn('[Hitbox3D] sync error:', e); st._warned = true; } }
-                const gl = rendererRef.getContext();
-                const pa = rendererRef.autoClear, pd = rendererRef.autoClearDepth;
-                rendererRef.autoClear = false; rendererRef.autoClearDepth = false;
-                const pt = gl.isEnabled(gl.DEPTH_TEST);
-                const pm = gl.getParameter(gl.DEPTH_WRITEMASK);
-                gl.enable(gl.DEPTH_TEST); gl.depthMask(false);
-                st._injecting = true;
-                try { st._origRender(st._overlay, unwrap(camera)); st._renderCount++; }
-                finally {
-                  st._injecting = false;
-                  if (!pt) gl.disable(gl.DEPTH_TEST);
-                  gl.depthMask(pm);
-                  rendererRef.autoClear = pa; rendererRef.autoClearDepth = pd;
-                }
-              }
-              return ret;
-            };
-            r.render = st._hookedFn;
-          }
-          st._ready = true;
-          return true;
-        } catch(e) { console.warn('[Hitbox3D] _tryInit error:', e); return false; }
-      };
-
-      st._startPoll = () => {
-        if (st._polling) return;
-        st._polling = true;
-        const poll = () => {
-          st._pollRaf = requestAnimationFrame(poll);
-          if (!Mods.on(MOD_ID)) { st._ready = false; return; }
-          try {
-            const gw = Game.world();
-            const r = gw?.threeScene?.renderer ? unwrap(gw.threeScene.renderer) : null;
-            if (!r) { st._ready = false; return; }
-            if (r !== st._renderer) { st._ready = false; st._tryInit(); return; }
-            if (st._hookedFn && r.render !== st._hookedFn) {
-              st._origRender = r.render.bind(r);
-              r.render = st._hookedFn;
-            } else if (!st._ready) st._tryInit();
-          } catch(_) {}
-        };
-        st._pollRaf = requestAnimationFrame(poll);
-      };
-
-      st._sync = (camera, rendererRef) => {
-        if (!st._classes || !st._overlay) return;
-        st._syncCount++;
-        const s = st._getCfg();
-        const showSelf = !!s.showSelf;
-        const showPlayers = s.showPlayers !== false;
-        const showMobs = s.showMobs !== false;
-        const hideSpec = s.hideSpectators !== false;
-        const onlyTarget = !!s.onlyTarget;
-        const lineWidthPx = s.lineWidthPx ?? 2;
-        const refDistance = s.referenceDistance ?? 5;
-        const baseOp = s.opacity ?? 0.95;
-        const reachDistance = s.reachDistance ?? 3.0;
-
-        const gw = Game.world(); if (!gw) return;
-        const cam = unwrap(camera || gw.threeScene?.camera);
-        if (!cam?.position || !cam.matrixWorld) return;
-        if (cam.updateMatrixWorld) cam.updateMatrixWorld();
-        const camPos = cam.position;
-
-        let fovTanHalf = 0.5;
-        try {
-          if (cam.fov && isFinite(cam.fov) && cam.fov > 0 && cam.fov < 180) fovTanHalf = Math.tan((cam.fov * Math.PI / 180) / 2);
-          else if (cam.projectionMatrix?.elements) { const p5 = cam.projectionMatrix.elements[5]; if (isFinite(p5) && p5 > 0) fovTanHalf = 1 / p5; }
-        } catch(_) {}
-        const viewportH = (rendererRef.domElement?.clientHeight) || innerHeight || 1080;
-        const dir = cam.getWorldDirection(new camPos.constructor(0,0,0));
-        const worldThickness = (lineWidthPx * refDistance * fovTanHalf) / viewportH;
-
-        const ents = [];
-        const me = unwrap(gw.player);
-        const localSid = me?.sessionId;
-        const seen = new Set();
-        let rawPlayerCount = 0;
-        let excludedSpec = 0;
-
-        if (showSelf && me) {
-          try {
-            const pos = readPos(me);
-            if (pos && !isSpectator(me)) ents.push({ id:'p:self', kind:'self', pos, hb: readHitbox(me) });
-          } catch(_) {}
-        }
-        if (showPlayers) {
-          const addPlayer = (raw, mapKey) => {
-            try {
-              const p = unwrap(raw); if (!p) return;
-              if (seen.has(p)) return;
-              seen.add(p);
-              if (localSid && p.sessionId === localSid) return;
-              if (hideSpec && isSpectator(p)) { excludedSpec++; return; }
-              const pos = readPos(p); if (!pos) return;
-              const rawId = p.sessionId ?? mapKey ?? p.name;
-              const id = rawId != null ? ('p:' + String(rawId)) : ('p:' + rndId());
-              ents.push({ id, kind:'player', pos, hb: readHitbox(p) });
-            } catch(_) {}
-          };
-          try {
-            const ps = unwrap(gw.server?.players);
-            if (ps instanceof Map) { rawPlayerCount = ps.size; for (const [k, raw] of ps) addPlayer(raw, k); }
-            else if (Array.isArray(ps)) { rawPlayerCount = ps.length; for (const raw of ps) addPlayer(raw, null); }
-            else if (ps && typeof ps === 'object') { const ks = Object.keys(ps); rawPlayerCount = ks.length; for (const k of ks) addPlayer(ps[k], k); }
-          } catch(_) {}
-          try {
-            const sm = unwrap(gw.systemsManager);
-            if (sm?.activeSystems) for (const sys of sm.activeSystems) {
-              if (sys?.allPlayers?.forEach) sys.allPlayers.forEach(raw => addPlayer(raw, null));
-            }
-          } catch(_) {}
-        }
-        if (showMobs) {
-          try {
-            const sm = unwrap(gw.systemsManager);
-            if (sm?.activeSystems) for (const sys of sm.activeSystems) {
-              if (sys?.allMobs?.forEach) sys.allMobs.forEach(raw => {
-                try {
-                  const m = unwrap(raw); if (!m || m.isDying) return;
-                  if (seen.has(m)) return; seen.add(m);
-                  if (hideSpec && isSpectator(m)) return;
-                  const pos = readPos(m); if (!pos) return;
-                  const rawId = m.id ?? m.uuid;
-                  const id = rawId != null ? ('m:' + String(rawId)) : ('m:' + rndId());
-                  ents.push({ id, kind:'mob', pos, hb: readHitbox(m) });
-                } catch(_) {}
-              });
-            }
-          } catch(_) {}
-        }
-
-        let target = null, bestT = Infinity;
-        for (const e of ents) {
-          if (e.kind === 'self') continue;
-          const hb = e.hb;
-          const t = rayAABB(camPos.x, camPos.y, camPos.z, dir.x, dir.y, dir.z,
-            e.pos.x - hb.w/2, e.pos.y + hb.yOff, e.pos.z - hb.d/2,
-            e.pos.x + hb.w/2, e.pos.y + hb.yOff + hb.h, e.pos.z + hb.d/2, Infinity);
-          if (t >= 0 && t < bestT) { bestT = t; target = e; }
-        }
-        const inReach = !!(target && bestT <= reachDistance);
-
-        const colorSelf   = toInt(s.colorSelf   || '#ffcc00');
-        const colorNormal = toInt(s.colorNormal || '#ffffff');
-        const colorAiming = toInt(s.colorAiming || '#ffcc00');
-        const colorReach  = toInt(s.colorReach  || '#ff2222');
-
-        const alive = new Set();
-        for (const e of ents) {
-          if (onlyTarget && e !== target && e.kind !== 'self') continue;
-          const ecx = e.pos.x, ecy = e.pos.y + e.hb.yOff + e.hb.h * 0.5, ecz = e.pos.z;
-          const ed = Math.sqrt((ecx-camPos.x)**2 + (ecy-camPos.y)**2 + (ecz-camPos.z)**2);
-          if (ed < 1e-3) continue;
-          alive.add(e.id);
-          let entry = st._meshes.get(e.id);
-          if (!entry) {
-            try {
-              const geo = makeEdgesGeometry(st._classes);
-              const mesh = new st._classes.Mesh(geo, st._getMat(colorNormal, baseOp, 1));
-              mesh.frustumCulled = false;
-              st._overlay.add(mesh);
-              entry = { mesh, geo };
-              st._meshes.set(e.id, entry);
-            } catch(err) { continue; }
-          }
-          try { updateEdgesGeometry(entry.geo, e.pos, e.hb, e.hb.yOff, worldThickness); }
-          catch(_) { continue; }
-          const isSelf = e.kind === 'self';
-          const isTarget = e === target;
-          const color = isSelf                ? colorSelf
-                      : (isTarget && inReach) ? colorReach
-                      : isTarget              ? colorAiming
-                      : colorNormal;
-          try { entry.mesh.material = st._getMat(color, baseOp, 1); } catch(_) {}
-        }
-        for (const [id, entry] of st._meshes) {
-          if (!alive.has(id)) {
-            try { st._overlay.remove(entry.mesh); } catch(_) {}
-            try { entry.geo?.dispose?.(); } catch(_) {}
-            st._meshes.delete(id);
-          }
-        }
-
-        const now = performance.now();
-        if (now - st._lastLogTime > 2000) {
-          st._lastLogTime = now;
-          st._log(
-            `sync=${st._syncCount} render=${st._renderCount}`,
-            `players=${rawPlayerCount} entities=${ents.length} shown=${alive.size} meshes=${st._meshes.size}`,
-            `hideSpectators=${hideSpec ? 'ON' : 'OFF'} excluded=${excludedSpec}`,
-            `aim=${target ? 'Y(' + bestT.toFixed(2) + 'm)' : 'N'} reach=${reachDistance}m in=${inReach ? 'Y' : 'N'}`
-          );
-        }
-      };
-
-      st._startPoll();
-      st._tryInit();
-      console.log('%c[Hitbox 3D] init', 'color:#93c5fd;font-weight:bold');
-    },
-
-    apply(enabled) {
-      const st = this;
-      if (!enabled) {
-        if (st._overlay) st._meshes.forEach(e => {
-          try { st._overlay.remove(e.mesh); } catch(_) {}
-          try { e.geo?.dispose?.(); } catch(_) {}
-        });
-        st._meshes.clear();
-        st._clearMatCache?.();
-        return;
-      }
-      if (!st._ready) st._tryInit();
-    },
-
-    destroy() {
-      const st = this;
-      if (st._pollRaf) { cancelAnimationFrame(st._pollRaf); st._pollRaf = 0; st._polling = false; }
-      if (st._renderer && st._hookedFn && st._renderer.render === st._hookedFn) {
-        try { st._renderer.render = st._origRender; } catch(_) {}
-      }
-      if (st._overlay) st._meshes.forEach(e => {
-        try { st._overlay.remove(e.mesh); } catch(_) {}
-        try { e.geo?.dispose?.(); } catch(_) {}
-      });
-      st._meshes.clear();
-      st._clearMatCache?.();
-      Object.assign(st, { _ready: false, _renderer: null, _origRender: null, _hookedFn: null, _classes: null, _overlay: null, _gameScene: null });
-    }
-  });
-})();
+/* Hitbox 3D MOD removed by request. Shared Reach logic remains for Crosshair. */
 
   /* ===== MOD: Inventory Customizer ===== */
   Mods.reg({
@@ -5017,9 +4725,9 @@ return 'en';
           const sk = ST[s.style] || ST.wood;
           const w = el.querySelector('.ac-armor-wrap');
           if (!w) return;
-          w.style.background = sk.bg;
-          w.style.border = sk.border;
-          w.style.boxShadow = sk.shadow;
+          w.style.setProperty('background', sk.bg, 'important');
+          w.style.setProperty('border', sk.border, 'important');
+          w.style.setProperty('box-shadow', sk.shadow, 'important');
           w.style.opacity = s.opacity == null ? 0.95 : s.opacity;
           w.style.flexDirection = (s.orientation === 'horizontal') ? 'row' : 'column';
           w.style.gap = (s.gap == null ? 2 : s.gap) + 'px';
@@ -5046,6 +4754,7 @@ return 'en';
         const size = s.iconSize == null ? 28 : s.iconSize;
         const w = document.createElement('div');
         w.style.cssText = 'width:' + size + 'px;height:' + size + 'px;display:flex;align-items:center;justify-content:center;box-sizing:border-box;background:' + sk.slotBg + ';border:' + sk.slotBorder + ';border-radius:2px;overflow:hidden;box-shadow:' + sk.slotShadow + ';';
+        if (s.style === 'transparent') { w.style.setProperty('background','transparent','important'); w.style.setProperty('border','none','important'); w.style.setProperty('box-shadow','none','important'); }
         if (!id) { w.style.opacity = '0.35'; return w; }
         const url = getURL(id);
         if (url) {
@@ -6344,7 +6053,7 @@ st._hookedRenderer.render = st._origRender;
 st._hookedRenderer = null;
 st._origRender = null;
 };
-// ---- Tick (200ms) ----
+// ---- Tick (1000ms, low-power CPU profile) ----
 st._tick = () => {
 if (!Mods.on('skybox')) return;
 const now = performance.now();
@@ -6427,8 +6136,8 @@ st._hookRoom();
 st._ensureStyle();
 st._forceInline();
 st._hookRenderer();
-// ★ 100ms → 200ms に変更（パフォーマンス修正）
-st._tickId = setInterval(st._tick, 200);
+// N4500向け: 200ms pollingをやめ、状態監視を1秒間隔に抑える。画像キャッシュと変更検出は維持。
+st._tickId = setInterval(st._tick, 1000);
 };
 st._stop = () => {
 if (st._tickId) { clearInterval(st._tickId); st._tickId = 0; }
@@ -7759,10 +7468,19 @@ st._uploadedBlobURL = null;
     }
   });
 
-/* ===== GUI — ONECONFIG風ライトテーマ（統合版 v32.5） ===== */
+/* ===== GUI — ONECONFIG Light Theme ===== */
 const OC_CSS = `
 :root{--oc-accent:#3b82f6;--oc-accent-shadow:rgba(59,130,246,.4);}
-.ac-overlay.oc-overlay{background:rgba(140,170,220,.38)!important;backdrop-filter:blur(4px)!important;}
+html.ac-gui-open .pause-cont,html.ac-gui-returning .pause-cont,body.ac-editing .pause-cont{display:none!important;visibility:hidden!important;pointer-events:none!important;}
+.oc-overlay.ac-opening{animation:acGuiFadeIn .16s ease-out both;}
+.oc-overlay.ac-opening .oc-win{transform-origin:center;animation:acGuiPopIn .2s cubic-bezier(.2,.8,.2,1) both;}
+@keyframes acGuiFadeIn{from{opacity:0}to{opacity:1}}
+@keyframes acGuiPopIn{from{opacity:0;transform:translateY(10px) scale(.975)}to{opacity:1;transform:translateY(0) scale(1)}}
+.oc-overlay.ac-closing{animation:acGuiFadeOut .12s ease-in both;pointer-events:none;}
+.oc-overlay.ac-closing .oc-win{animation:acGuiPopOut .12s ease-in both;}
+@keyframes acGuiFadeOut{to{opacity:0}}
+@keyframes acGuiPopOut{to{opacity:0;transform:translateY(6px) scale(.985)}}
+.ac-overlay.oc-overlay{background:rgba(205,220,242,.38)!important;backdrop-filter:blur(5px)!important;}
 .oc-win{width:min(1240px,96vw);height:min(780px,92vh);background:#fff;border-radius:18px;box-shadow:0 30px 80px rgba(40,70,130,.28),0 0 0 1px rgba(120,150,200,.25);display:flex;overflow:hidden;font-family:Inter,'Segoe UI',Arial,sans-serif;color:#334155;}
 .oc-side{width:220px;flex-shrink:0;background:#f4f8fe;border-right:1px solid #e3ecf7;display:flex;flex-direction:column;padding:18px 12px 12px;}
 .oc-brand{color:var(--oc-accent,#2f6fed);font-weight:800;font-size:17px;letter-spacing:.04em;padding:2px 10px 16px;}
@@ -7772,8 +7490,10 @@ const OC_CSS = `
 .oc-nav-btn:hover{background:#e9f0fb;color:var(--oc-accent,#2f6fed);}
 .oc-nav-btn.on{background:var(--oc-accent,#2f6fed);color:#fff;box-shadow:0 4px 14px rgba(47,111,237,.35);}
 .oc-sec{margin:16px 10px 6px;font-size:10px;font-weight:800;letter-spacing:.14em;color:#9aa7bd;text-transform:uppercase;}
-.oc-beta{margin-left:auto;background:var(--oc-accent,#2f6fed);color:#fff;font-size:9px;font-weight:800;padding:2px 7px;border-radius:6px;}
-.oc-me{margin-top:auto;display:flex;align-items:center;gap:10px;padding:10px 8px 2px;border-top:1px solid #e3ecf7;}
+
+.oc-hud-edit-btn{display:block;width:100%;margin:0 0 10px;padding:9px 12px;border:1px solid #2563eb;border-radius:8px;background:#3b82f6;color:#fff;font:inherit;font-size:11px;font-weight:800;letter-spacing:.12em;cursor:pointer;text-align:center;box-shadow:0 3px 10px rgba(59,130,246,.22);}.oc-hud-edit-btn:hover{background:#2563eb;}
+.oc-me{margin-top:auto;display:flex;flex-direction:column;align-items:stretch;gap:0;padding:10px 8px 2px;border-top:1px solid #e3ecf7;}
+.oc-me-user{display:flex;align-items:center;gap:10px;min-width:0;}
 .oc-me-av{width:34px;height:34px;border-radius:50%;background:#dfe8f5;flex-shrink:0;overflow:hidden;display:flex;align-items:center;justify-content:center;}
 .oc-me-av img{width:100%;height:100%;object-fit:cover;}
 .oc-me-av svg{width:18px;height:18px;color:#8aa0c0;}
@@ -7860,27 +7580,24 @@ const OC_CSS = `
 .oc-themecard .prev .mn i{height:7px;border-radius:3px;display:block;}
 .oc-themecard .nm{text-align:center;font-size:12px;font-weight:700;color:#334155;padding:8px;border-top:1px solid #eef3fb;}
 html.ac-anim-off .oc-card,html.ac-anim-off .oc-themecard,html.ac-anim-off .oc-detail,html.ac-anim-off .oc-nav-btn,html.ac-anim-off .oc-tab{transition:none!important;}
-/* ---- HUD theme variables (Aero/Moon連動) ---- */
-.ac-hud-fps,.ac-hud-cps,.ac-hud-ping{background:var(--hud-bg,rgba(30,30,30,.55))!important;border:var(--hud-border,none)!important;border-radius:var(--hud-radius,4px)!important;color:var(--hud-text,#fff)!important;font-family:var(--hud-font,'Rajdhani','Exo 2',Arial,sans-serif)!important;}
-.ac-hud-fps .coord-symbol,.ac-hud-cps .coord-symbol,.ac-hud-ping .coord-symbol{color:var(--hud-accent,#fff)!important;text-shadow:var(--hud-accent-glow,none)!important;}
-.ac-hud-fps .fps-value,.ac-hud-cps .cps-value,.ac-hud-ping .ping-value{color:var(--hud-text,#fff)!important;}
-.ac-hud-ping.good .ping-value{color:var(--hud-good,#7CFFB2)!important;}
-.ac-hud-ping.mid .ping-value{color:var(--hud-mid,#FFD766)!important;}
-.ac-hud-ping.bad .ping-value{color:var(--hud-bad,#FF6B7D)!important;}
-.ac-mp3-hud{background:var(--hud-bg,rgba(20,20,24,.9))!important;border:1px solid var(--hud-border-accent,rgba(59,130,246,.25))!important;color:var(--hud-text,#e6e9ef)!important;}
-.ac-mp3-hud .ac-mp3-cover{background:var(--hud-cover-bg,linear-gradient(135deg,var(--oc-accent,#3b82f6),#2563eb))!important;}
-.ac-mp3-hud .ac-mp3-title{color:var(--hud-text,#fff)!important;}
-.ac-mp3-hud .ac-mp3-sub{color:var(--hud-sub,#8a8d96)!important;}
-.ac-mp3-hud .ac-mp3-bar-fill{background:var(--hud-accent,var(--oc-accent,#3b82f6))!important;}
-.ac-mp3-hud .ac-mp3-btn{background:var(--hud-btn-bg,rgba(255,255,255,.06))!important;color:var(--hud-text,#c4c7cf)!important;}
-.ac-mp3-hud .ac-mp3-btn:hover{color:var(--hud-accent,var(--oc-accent,#3b82f6))!important;}
-.ac-armor-wrap{background:var(--hud-bg,linear-gradient(180deg,#8a5a2e,#5a351a))!important;border:var(--hud-border,2px solid #2e1a0a)!important;}
-.ac-ct-board{background:var(--hud-bg,rgba(15,15,20,.9))!important;color:var(--hud-text,#e6e9ef)!important;border:1px solid var(--hud-border,rgba(255,255,255,.1))!important;}
-.ac-ct-sender{color:var(--hud-accent,var(--oc-accent,#7ec8e3))!important;}
-.ac-ct-trans{color:var(--hud-text,#fff)!important;}
-.ac-ct-tag{background:var(--hud-tag-bg,rgba(59,130,246,.18))!important;border-color:var(--hud-tag-border,rgba(59,130,246,.35))!important;color:var(--hud-accent,var(--oc-accent,#93c5fd))!important;}
-.ac-bwn-toast{background:var(--hud-bg,#2c2c3e)!important;border:1px solid var(--hud-border,#0d0d17)!important;color:var(--hud-text,#fff)!important;font-family:var(--hud-font,'Lilita One','Trebuchet MS',sans-serif)!important;}
-.ac-bwn-toast .ac-bwn-sub{color:var(--hud-sub,#cfd3dd)!important;}
+/* ---- ONEClient-style light HUD ---- */
+.ac-hud-cps .cps-value{display:inline-flex;align-items:center;line-height:1;vertical-align:middle;}
+.ac-hud-cps .cps-separator{display:inline-block;width:0;height:.78em;border-left:1px solid currentColor;opacity:.58;margin:0 6px;align-self:center;vertical-align:middle;}
+.ac-hud-fps,.ac-hud-cps,.ac-hud-ping{background:rgba(255,255,255,.92)!important;border:1px solid rgba(148,163,184,.48)!important;border-radius:7px!important;color:#263449!important;box-shadow:0 2px 9px rgba(30,55,90,.12)!important;backdrop-filter:blur(7px)!important;}
+.ac-hud-fps .coord-symbol,.ac-hud-cps .coord-symbol,.ac-hud-ping .coord-symbol{color:#3977c8!important;text-shadow:none!important;}
+.ac-hud-fps .fps-value,.ac-hud-cps .cps-value,.ac-hud-ping .ping-value{color:#263449!important;}
+.ac-hud-ping.good .ping-value{color:#168653!important;}.ac-hud-ping.mid .ping-value{color:#b7791f!important;}.ac-hud-ping.bad .ping-value{color:#d14355!important;}
+.ac-mp3-hud{background:rgba(255,255,255,.96)!important;border:1px solid #dce5f0!important;color:#263449!important;box-shadow:0 5px 20px rgba(30,55,90,.14)!important;backdrop-filter:blur(8px)!important;}
+.ac-mp3-hud .ac-mp3-cover{background:linear-gradient(135deg,#dcecff,#b8d5fa)!important;color:#315d91!important;}
+.ac-mp3-hud .ac-mp3-title{color:#263449!important;}.ac-mp3-hud .ac-mp3-sub{color:#718096!important;}
+.ac-mp3-hud .ac-mp3-bar-fill{background:var(--oc-accent,#3b82f6)!important;}.ac-mp3-hud .ac-mp3-btn{background:#edf3fa!important;color:#40536c!important;border:1px solid #dce5f0!important;}
+.ac-mp3-hud .ac-mp3-btn:hover{color:var(--oc-accent,#3b82f6)!important;background:#e3eefb!important;}
+.ac-armor-wrap{background:rgba(255,255,255,.9)!important;border:1px solid #d5dfeb!important;box-shadow:0 2px 9px rgba(30,55,90,.1)!important;}
+.ac-ct-board{background:rgba(255,255,255,.95)!important;color:#263449!important;border:1px solid #dce5f0!important;box-shadow:0 4px 16px rgba(30,55,90,.12)!important;}
+.ac-ct-sender{color:var(--oc-accent,#3977c8)!important;}.ac-ct-trans{color:#263449!important;}
+.ac-ct-tag{background:#eaf2fc!important;border-color:#cbdcf2!important;color:#315d91!important;}
+.ac-bwn-toast{background:rgba(255,255,255,.96)!important;border:1px solid #dce5f0!important;color:#263449!important;box-shadow:0 5px 18px rgba(30,55,90,.14)!important;}
+.ac-bwn-toast .ac-bwn-sub{color:#718096!important;}
 `;
 function ocEnsureCss(){ if(document.getElementById('ac-oc-style'))return; const s=ce('style'); s.id='ac-oc-style'; s.textContent=OC_CSS; document.head.appendChild(s); }
 
@@ -7893,7 +7610,6 @@ const OC_CATS = [
   { id:'Controls', label:'Controls' }
 ];
 const OC_NAVS = [
-  { id:'edit', label:'Edit HUD' },
   { id:'mods', label:'Mods' },
   { id:'profiles', label:'Profiles' },
   { id:'keybinds', label:'Keybinds' },
@@ -7904,7 +7620,7 @@ const OC_NAVS = [
   { id:'changelog', label:'Changelog' }
 ];
 
-let ov = null, open = false, ocNav = 'mods', ocCat = 'all', ocSearch = '', ocSelected = null;
+let ov = null, open = false, ocNav = 'mods', ocCat = 'all', ocSearch = '', ocSelected = null, guiHadPointerLock = false;
 let ocHist = ['mods'], ocHistIdx = 0;
 const ocProfile = { name:null, avatar:null, tried:0, fetching:false };
 
@@ -7917,7 +7633,6 @@ function ocNavBtn(n, side){
   const b = ce('button','oc-nav-btn'+(ocNav===n.id?' on':''),side);
   b.textContent = n.label;
   b.onclick = function(){
-    if(n.id==='edit'){ close_(); setTimeout(function(){ Editor.open(); }, 150); return; }
     ocNav=n.id; ocSelected=null;
     ocHist=ocHist.slice(0,ocHistIdx+1); ocHist.push(n.id); ocHistIdx=ocHist.length-1;
     draw();
@@ -8166,9 +7881,23 @@ function ocKeybindsPage(main){
   enRow.style.cssText='background:#fff;border:1px solid #e6eef8;border-radius:10px;padding:10px 14px;margin-bottom:10px;';
   var enL=ce('label','',enRow); enL.textContent='Remap enabled';
   enL.appendChild(ocToggleBtn(function(){ return Mods.gs('keybinds','enabledMap',true); },function(v){ Config.set('mods.keybinds.enabledMap',v); try{Config.flush();}catch(_){} }));
+  var guiRow=ce('div','oc-row',scroll);
+  var guiLabel=ce('label','',guiRow); guiLabel.textContent='Open AeroClient GUI';
+  var guiKey=ce('button','oc-key',guiRow);
+  guiKey.textContent=pk(Config.get('core.keybinds.gui.open','ShiftRight'));
+  guiKey.onclick=function(){
+    guiKey.textContent='Press a key…';
+    var capture=function(e){
+      if(e.code==='Escape'){ e.preventDefault(); e.stopPropagation(); document.removeEventListener('keydown',capture,true); guiKey.textContent=pk(Config.get('core.keybinds.gui.open','ShiftRight')); return; }
+      e.preventDefault(); e.stopPropagation(); document.removeEventListener('keydown',capture,true);
+      Config.set('core.keybinds.gui.open',e.code); try{Config.flush();}catch(_){}
+      guiKey.textContent=pk(e.code);
+    };
+    document.addEventListener('keydown',capture,true);
+  };
   var t1=ce('div','oc-sec-title',scroll); t1.textContent='MOD HOTKEYS';
   var info=ce('div','oc-info',scroll);
-  info.textContent='各MODが持つキーバインド設定を一覧化しています。クリック→キー押下で再設定できます。';
+  info.textContent='Lists keybind settings for each MOD. Click an entry, then press a key to reassign it.';
   Mods.all().forEach(function(m){
     (m.settings||[]).forEach(function(s){
       if(s.type!=='keybind') return;
@@ -8195,14 +7924,15 @@ function ocKeybindsPage(main){
 }
 
 const OC_THEME_PREVIEWS = [
-  { id:'default', label:'Default',  sb:'#131316', sbi:'#3b82f6', mn:'#1a1a1d', mni:'#3b82f6',
-    vars:{ '--oc-accent':'#3b82f6','--oc-accent-shadow':'rgba(59,130,246,.4)' } },
-  { id:'aero',    label:'Aero',     sb:'#070c14', sbi:'#4ac8e8', mn:'#0a0f18', mni:'#4ac8e8',
-    vars:{ '--oc-accent':'#4ac8e8','--oc-accent-shadow':'rgba(74,200,232,.4)' } },
-  { id:'moon',    label:'Moon',     sb:'#0a0518', sbi:'#c8b8e8', mn:'#14082a', mni:'#e8d8a8',
-    vars:{ '--oc-accent':'#e8d8a8','--oc-accent-shadow':'rgba(232,216,168,.4)' } }
+  { id:'default', label:'ONEClient Light', sb:'#f4f8fe', sbi:'#3b82f6', mn:'#ffffff', mni:'#3b82f6',
+    vars:{ '--oc-accent':'#3b82f6','--oc-accent-shadow':'rgba(59,130,246,.22)' } },
+  { id:'aero',    label:'Aero Light',     sb:'#eef8fc', sbi:'#269fc5', mn:'#ffffff', mni:'#269fc5',
+    vars:{ '--oc-accent':'#269fc5','--oc-accent-shadow':'rgba(38,159,197,.22)' } },
+  { id:'moon',    label:'Moon Light',     sb:'#f5f1fb', sbi:'#8870b8', mn:'#ffffff', mni:'#8870b8',
+    vars:{ '--oc-accent':'#8870b8','--oc-accent-shadow':'rgba(136,112,184,.22)' } }
 ];
-function ocApplyTheme(id){
+function ocApplyTheme(id, persist){
+  id = OC_THEME_PREVIEWS.some(function(x){return x.id===id;}) ? id : 'default';
   document.documentElement.classList.remove('ac-theme-aero','ac-theme-moon');
   if(id==='aero') document.documentElement.classList.add('ac-theme-aero');
   else if(id==='moon') document.documentElement.classList.add('ac-theme-moon');
@@ -8210,8 +7940,7 @@ function ocApplyTheme(id){
   if(t&&t.vars){
     for(var k in t.vars) document.documentElement.style.setProperty(k,t.vars[k]);
   }
-  Config.set('core.theme',id);
-  try{Config.flush();}catch(_){}
+  if(persist!==false){ Config.set('core.theme',id); try{Config.flush();}catch(_){} }
 }
 function ocThemesPage(main){
   var head=ce('div','oc-head',main);
@@ -8496,14 +8225,6 @@ function ocPrefsPage(main){
   ce('div','oc-spacer',head);
   var cb=ce('button','oc-close',head); cb.innerHTML=ICONS.x; cb.onclick=close_;
   var scroll=ce('div','oc-scroll',ce('div','oc-body',main));
-  var b=ce('button','oc-key');
-  b.textContent=pk(Config.get('core.keybinds.gui.open','ShiftRight'));
-  b.onclick=function(){
-    b.textContent='...';
-    var h=function(e){ e.preventDefault(); e.stopPropagation(); document.removeEventListener('keydown',h,true); Config.set('core.keybinds.gui.open',e.code); b.textContent=pk(e.code); };
-    document.addEventListener('keydown',h,true);
-  };
-  ocSetting(scroll,'GUI open key',b);
   var rb=ce('button','oc-btn danger');
   rb.textContent='RESET ALL';
   rb.onclick=function(){
@@ -8525,18 +8246,20 @@ function ocChangelogPage(main){
   var cb=ce('button','oc-close',head); cb.innerHTML=ICONS.x; cb.onclick=close_;
   var scroll=ce('div','oc-scroll',ce('div','oc-body',main));
   var w=ce('div','oc-info',scroll);
-  w.innerHTML='<b>AeroClient v32.5.0</b> (Beta)<br>Mods: '+Mods.all().length+'<br><br>v32.5 · GUI: ONECONFIG-style light theme · HUD theme variables (Aero/Moon) · Texture Packs & Plugins pages integrated · GUI Theme MOD removed · Profile avatar fetch<br>v32.4 · Canvas Resize Fix built into core · Screenshot HUD restore fix · Keybinds: Debug removed<br>v32.2 · Pixel Editor paint fix · red center crosshair · smooth crosshair size · inline stats fix<br>v32.1 · Block Outline · GUI Theme dropdown<br>v31.2 · TNO integrated · unique per-MOD icons<br>v31.1 · Toggle knob fix · HUD Editor arrow-key nudge<br><br><b>Storage:</b> ac.cfg.v29 (+.bak) · ac-plugins-db · ac-db';
+  w.innerHTML='<b>AeroClient v1.0.0</b> — Official Release<br><br>Stable release.';
 }
 
 function draw(){
   // テーマ復元
   var savedTheme=Config.get('core.theme','default');
-  if(savedTheme!=='default') ocApplyTheme(savedTheme);
+  ocApplyTheme(savedTheme,false);
   var savedAccent=Config.get('core.accent','#3b82f6');
-  document.documentElement.style.setProperty('--oc-accent',savedAccent);
+  if(savedTheme==='default') document.documentElement.style.setProperty('--oc-accent',savedAccent);
   
   if(ocSelected&&Mods.get(ocSelected.id)!==ocSelected) ocSelected=null;
-  if(!ov){ ov=ce('div','ac-overlay oc-overlay'); document.body.appendChild(ov); }
+  var openingNow=!ov;
+  if(!ov){ ov=ce('div','ac-overlay oc-overlay ac-opening'); document.body.appendChild(ov); setTimeout(function(){ if(ov) ov.classList.remove('ac-opening'); },240); }
+  else { ov.classList.remove('ac-opening'); }
   ov.innerHTML='';
   ov.onclick=function(e){ if(e.target===ov) close_(); };
   ocEnsureCss();
@@ -8546,9 +8269,11 @@ function draw(){
   var nav1=ce('div','oc-nav',side);
   OC_NAVS.forEach(function(n){ ocNavBtn(n,nav1); });
   var me=ce('div','oc-me',side);
-  var av=ce('div','oc-me-av',me);
+  var hudEdit=ce('button','oc-hud-edit-btn',me); hudEdit.textContent='HUD EDIT'; hudEdit.onclick=function(){ close_(); setTimeout(function(){ Editor.open(); },140); };
+  var meUser=ce('div','oc-me-user',me);
+  var av=ce('div','oc-me-av',meUser);
   av.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>';
-  var info=ce('div','oc-me-info',me);
+  var info=ce('div','oc-me-info',meUser);
   var nmEl=ce('div','oc-me-name',info); nmEl.textContent=ocProfile.name||'Loading…';
   var subEl=ce('div','oc-me-sub',info); subEl.textContent='MineFun.io';
   var main=ce('div','oc-main',win);
@@ -8567,7 +8292,9 @@ function open_(){
   if(open) return;
   try{ if(Editor&&typeof Editor.isOpen==='function'&&Editor.isOpen()) Editor.close(); }catch(_){}
   try{ document.querySelectorAll('#ac-editor').forEach(function(x){ x.remove(); }); document.body.classList.remove('ac-editing'); }catch(_){}
+  guiHadPointerLock = !!document.pointerLockElement;
   PointerLock.release();
+  document.documentElement.classList.add('ac-gui-open');
   draw();
   open=true;
   document.addEventListener('keydown',esc,true);
@@ -8575,11 +8302,14 @@ function open_(){
 function close_(){
   if(!open) return;
   try{ if(Editor&&typeof Editor.isOpen==='function'&&Editor.isOpen()) Editor.close(); }catch(_){}
-  if(ov){ ov.remove(); ov=null; }
+  if(ov){ var closing=ov; closing.classList.add('ac-closing'); setTimeout(function(){ if(closing&&closing.parentNode) closing.remove(); },130); ov=null; }
+  document.documentElement.classList.add('ac-gui-returning');
+  document.documentElement.classList.remove('ac-gui-open');
   open=false;
   document.removeEventListener('keydown',esc,true);
   PointerLock.fixCanvas();
-  PointerLock.acquire();
+  if (guiHadPointerLock) PointerLock.acquire();
+  guiHadPointerLock = false;
 }
 function esc(e){
   if(e.code==='Escape'&&open){
@@ -8591,7 +8321,7 @@ function esc(e){
 const GUI={ open:open_, close:close_, isOpen:function(){ return open; }, toggle:function(){ if(open) close_(); else open_(); }, forceOpen:open_ };
   /* ===== Editor ===== */
   const Editor = (() => {
-    let eov = null, eopen = false, sel = new Set(), drag = null, gc = null, snap = true, fi = null;
+    let eov = null, eopen = false, sel = new Set(), drag = null, gc = null, snap = true, fi = null, editorHadPointerLock = false;
     let _barEl = null, _barPeek = false, _onBarMove = null;
     function sep() { const s = ce('div'); s.style.cssText = 'width:1px;height:18px;background:rgba(255,255,255,.08);margin:0 4px;'; return s; }
     function resize() {
@@ -8738,6 +8468,7 @@ const GUI={ open:open_, close:close_, isOpen:function(){ return open; }, toggle:
         try { close(); } catch (_) { eopen = false; eov = null; sel.clear(); drag = null; }
       }
       killOrphanDom();
+      editorHadPointerLock = !!document.pointerLockElement;
       eopen = true;
       PointerLock.release();
       document.body.classList.add('ac-editing');
@@ -8752,7 +8483,7 @@ const GUI={ open:open_, close:close_, isOpen:function(){ return open; }, toggle:
       bar.appendChild(sep());
       const done = ce('button', 'ac-editor-done', bar);
       done.textContent = '✔ Done';
-      done.onclick = e => { e.preventDefault(); e.stopPropagation(); close(); };
+      done.onclick = e => { e.preventDefault(); e.stopPropagation(); close(true); };
       const hint = ce('div', 'ac-editor-hint', eov);
       hint.innerHTML = '<b>Drag</b> to move · <b>Arrows</b> nudge (1px, Shift=10px) · <b>Shift+Click</b> multi-select · <b>Del</b> resets selected';
       gc = ce('canvas', '', eov);
@@ -8771,7 +8502,7 @@ const GUI={ open:open_, close:close_, isOpen:function(){ return open; }, toggle:
       window.addEventListener('mouseup', up);
       window.addEventListener('keydown', key);
     }
-    function close() {
+    function close(fromGesture) {
       const wasOpen = eopen;
       try {
         eopen = false; sel.clear(); drag = null;
@@ -8791,7 +8522,8 @@ const GUI={ open:open_, close:close_, isOpen:function(){ return open; }, toggle:
       eov = null; gc = null;
       killOrphanDom();
       try { Config.flush(); } catch (_) {}
-      if (wasOpen) { try { PointerLock.fixCanvas(); PointerLock.acquire(); } catch (_) {} }
+      if (wasOpen) { try { PointerLock.fixCanvas(); document.documentElement.classList.add('ac-gui-returning'); if (editorHadPointerLock && fromGesture) PointerLock.acquire(); } catch (_) {} }
+      editorHadPointerLock = false;
     }
     return { open: open_, close, isOpen: () => eopen, isAlive: () => !!(eopen && eov && document.body.contains(eov)) };
   })();
@@ -8801,7 +8533,7 @@ Mods.reg({
   name: 'Motion Blur',
   category: 'Visual',
   icon: 'svg:activity',
-  description: 'マウス移動方向にブラーをかける（照準中心はクリアに保つ）',
+  description: 'Adds motion-direction blur while keeping the crosshair area clear',
   defaultEnabled: false,
   settings: [
     { id: 'strength', type: 'slider', label: 'Blur Strength', min: 0, max: 1, step: 0.05, default: 0.4 },
@@ -9398,7 +9130,7 @@ setInterval(() => {
       _modWatchEpoch = ep;
       if (w && w !== prev) {
         if (!_modWatchFirstSeen) _modWatchFirstSeen = performance.now();
-        console.log('%c[AeroClient] ワールド出現検知 → mods 再適用', 'color:#93c5fd;font-weight:bold');
+        console.log('%c[AeroClient] World detected; reapplying MODs', 'color:#93c5fd;font-weight:bold');
       }
     }
 
@@ -9472,7 +9204,7 @@ setInterval(() => {
   document.addEventListener('mouseup', e => { Input._up('Mouse' + e.button); }, true);
 
   window.AeroClient = {
-    version: '32.4.0-beta',
+    version: '1.0.0',
     Config, Mods, HUD, GUI, Editor, Reach, Game, Physics, PointerLock, PixelEditor, IDB, PDB, Confirm, Plugins, ICONS,
     StatsInline,
     open: () => GUI.open(),
@@ -9502,12 +9234,9 @@ setInterval(() => {
     if (document.hidden) { try { Config.flush(); } catch (_) {} }
   });
 
-  console.log('%c✦ AeroClient v32.4.0 BETA', 'color:#93c5fd;font-weight:bold;font-size:13px;background:#0f0f11;padding:4px 8px;border-radius:4px');
+  console.log('%c✦ AeroClient v1.0.0 — OFFICIAL RELEASE', 'color:#93c5fd;font-weight:bold;font-size:13px;background:#0f0f11;padding:4px 8px;border-radius:4px');
   console.log('  Start: R-Shift / F8');
   console.log('  Mods:', Mods.all().length);
-  console.log('  + Canvas Resize Fix built into core');
-  console.log('  + Screenshot: HUD restore bug fixed (MP3 / Compass)');
-  console.log('  + Keybind: Debug entry removed');
   console.log('  + Config: .bak fallback + beforeunload flush');
   console.log('  Storage: ac.cfg.v29 (+ .bak) / ac-plugins-db / ac-db');
 })();
