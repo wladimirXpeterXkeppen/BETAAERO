@@ -1750,8 +1750,10 @@ const TexturePack = (() => {
   _installHooks();
   const savedId=_readActivePackId();
   if(savedId){ _activePackId=savedId; _loadActivePack().then(()=>{ if(_loaded) _refreshSceneTextures().catch(()=>{}); }); }
-  return { _tdb:tdb, _activePackId:_activePackId, _activePack:_activePack, _loaded:_loaded,
-    _setActivePack, _readActivePackId, _uploadNew, _refreshSceneTextures, _loadActivePack, _findOverride };
+const _TP = { _tdb:tdb, _activePackId:_activePackId, _activePack:_activePack, _loaded:_loaded,
+_setActivePack, _readActivePackId, _uploadNew, _refreshSceneTextures, _loadActivePack, _findOverride };
+window.TexturePack = _TP;
+return _TP;
 })();
   /* ===== MOD: FPS Counter ===== */
   Mods.reg({
