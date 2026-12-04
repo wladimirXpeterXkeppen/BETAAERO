@@ -5594,7 +5594,7 @@ id: 'skybox',
 name: 'Custom Sky',
 category: 'Visual',
 icon: 'svg:sky',
-description: 'Image / upload / starfield / below-cloud color / fog',
+description: 'Image / upload / below-cloud color / fog',
 defaultEnabled: false,
 settings: [
 { id: 'imageURL', type: 'text', label: 'Image URL', default: 'https://i.postimg.cc/02KcC6MM/Minecraft-2025-04-12-21-48-38-min-bea680a9c.webp' },
@@ -5602,10 +5602,6 @@ settings: [
 { id: '__uploadImage', type: 'button', label: 'Upload image file', buttonText: 'Upload File' },
 { id: '__clearUploaded', type: 'button', label: 'Clear uploaded image', buttonText: 'Clear' },
 { id: 'autoReload', type: 'toggle', label: '  Reload on new match/map', default: true },
-{ id: 'starfieldEnabled', type: 'toggle', label: 'CSS starfield', default: false },
-{ id: 'starfieldBg', type: 'color', label: '  Star background', default: '#05050f' },
-{ id: 'starfieldNebula', type: 'toggle', label: '  Nebula glow', default: true },
-{ id: 'starfieldSpeed', type: 'slider', label: '  Star speed (s)', min: 20, max: 300, step: 10, default: 80 },
 { id: 'clearColor', type: 'color', label: 'Sky color (below clouds)', default: '#000000' },
 { id: 'clearAlpha', type: 'slider', label: '  Sky opacity (0=transparent)', min: 0, max: 1, step: 0.05, default: 0 },
 { id: 'fogEnabled', type: 'toggle', label: 'Fog override', default: false },
@@ -5868,7 +5864,8 @@ return st._pendingPromise;
 };
 // ---- KTX2 replace ----
 st._tryApplyImage = (canvas) => {
-// ★ 既に同じ画像が適用済みならスキップ（パフォーマンス修正）
+// Reuse the already-applied canvas while its mesh/texture references remain valid.
+// This keeps the expensive scene traversal out of steady-state match frames.
 if (st._appliedCanvas === canvas && st._isAppliedAlive()) return false;
 try {
 const gw = Game.world();
@@ -5920,48 +5917,13 @@ return true;
 // ---- CSS ----
 st._buildCSS = () => {
 const skyHex = st._hexSafe(Mods.gs('skybox', 'clearColor', '#000000'), '#000000');
-const starsOn = Mods.gs('skybox', 'starfieldEnabled', false) === true;
-const base = `
+return `
 canvas#game, #game, canvas.game-canvas, canvas[data-engine] {
 background: transparent !important;
 background-image: none !important;
 background-color: transparent !important;
 }
 html, body { background: ${skyHex} !important; }
-`;
-if (!starsOn) return base;
-const bgSafe = st._hexSafe(Mods.gs('skybox', 'starfieldBg', '#05050f'), '#05050f');
-const nebula = Mods.gs('skybox', 'starfieldNebula', true) !== false;
-const speed = Number(Mods.gs('skybox', 'starfieldSpeed', 80)) || 80;
-const nebulaCSS = nebula
-? 'radial-gradient(circle at 80% 20%, rgba(120, 80, 255, 0.4) 0%, transparent 55%),' +
-'radial-gradient(circle at 20% 80%, rgba(255, 80, 200, 0.3) 0%, transparent 60%)'
-: 'none';
-return base + `
-body::before {
-content: ""; position: fixed; inset: 0; z-index: -1;
-background-color: ${bgSafe};
-background-image:
-radial-gradient(1.5px 1.5px at 20px 30px, #fff, transparent),
-radial-gradient(1px 1px at 50px 80px, #ddd, transparent),
-radial-gradient(2px 2px at 110px 40px, #fff, transparent),
-radial-gradient(1px 1px at 160px 120px, #ccc, transparent),
-radial-gradient(1.5px 1.5px at 220px 90px, #fff, transparent),
-radial-gradient(1px 1px at 280px 180px, #ddd, transparent),
-radial-gradient(2px 2px at 340px 60px, #fff, transparent),
-radial-gradient(1px 1px at 400px 150px, #ccc, transparent);
-background-size: 450px 250px;
-animation: __ac_stars_scroll ${speed}s linear infinite;
-}
-body::after {
-content: ""; position: fixed; inset: 0; z-index: -1;
-pointer-events: none; background: ${nebulaCSS};
-display: ${nebula ? 'block' : 'none'};
-}
-@keyframes __ac_stars_scroll {
-from { background-position: 0 0; }
-to   { background-position: -450px 0; }
-}
 `;
 };
 st._ensureStyle = () => {
@@ -6035,9 +5997,18 @@ renderer._acLastClearAlpha = cc.alpha;
 }
 if (s && s.background) s.background = null;
 if (st._renderFogActive && s && s.fog) {
-s.fog.color.setHex(st._renderFogColorNum);
-s.fog.near = st._renderFogNear;
-s.fog.far = st._renderFogFar;
+// Fog values are stable for most of a match. Avoid writing them every frame.
+const fog = s.fog;
+try {
+if (fog.color && typeof fog.color.getHex === 'function' &&
+fog.color.getHex() !== st._renderFogColorNum) {
+fog.color.setHex(st._renderFogColorNum);
+}
+} catch (_) {
+try { fog.color.setHex(st._renderFogColorNum); } catch (_) {}
+}
+if (fog.near !== st._renderFogNear) fog.near = st._renderFogNear;
+if (fog.far !== st._renderFogFar) fog.far = st._renderFogFar;
 }
 } catch (_) {}
 return st._origRender(s, cam);
