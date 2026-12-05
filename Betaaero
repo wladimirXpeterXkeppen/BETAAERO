@@ -9115,6 +9115,19 @@ Mods.reg({
     return { start, stop, apply, restore, _forced: forced };
   })();
 
+  /* ===== Boot ===== */
+  Config.load();
+
+  // 起動直後に保存済みGUIテーマを適用する
+  var bootTheme = Config.get('core.theme', 'default');
+  ocApplyTheme(bootTheme, false);
+  var bootAccent = Config.get('core.accent', '#3b82f6');
+  if (bootTheme === 'default') {
+    document.documentElement.style.setProperty('--oc-accent', bootAccent);
+  }
+
+  Mods.boot();
+
   /* ===== Detection ===== */
 let _lastWorldRef = null;
 let _lastEpochRef = -1;
@@ -9151,19 +9164,7 @@ setInterval(() => {
           return Number(v) > 0;
         });
       } catch (_) {}
-      /* ===== Boot ===== */
-  Config.load();
-
-  // 起動直後に保存済みGUIテーマを適用する（初回GUI表示まで白テーマになるのを防止）
-  var bootTheme = Config.get('core.theme', 'default');
-  ocApplyTheme(bootTheme, false);
-  var bootAccent = Config.get('core.accent', '#3b82f6');
-  if (bootTheme === 'default') {
-    document.documentElement.style.setProperty('--oc-accent', bootAccent);
-  }
-
-  Mods.boot();
-
+    }
     const wHA = document.body.classList.contains('ac-no-armor') === false;
     if (wHA !== ha) document.body.classList.toggle('ac-no-armor', !ha);
   }, 600);
