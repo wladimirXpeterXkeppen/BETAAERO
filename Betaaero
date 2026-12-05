@@ -7241,7 +7241,8 @@ st._uploadedBlobURL = null;
   };
   const KS_ST = {
     inner: null, cells: new Map(), keys: new Map(), mouse: new Map(),
-    clicks: { LMB: [], RMB: [] }, raf: 0, running: false, _buildKey: ""
+    raf: 0, running: false, _buildKey: "",
+    lastRender: 0, lastCpsUpdate: 0
   };
   function ksHexA(hex, a) {
     if (!hex) return "transparent";
@@ -7312,6 +7313,7 @@ st._uploadedBlobURL = null;
       c.el.style.fontSize = fs + "px";
       c.el.style.boxShadow = shadow ? "0 2px 6px rgba(0,0,0,0.35)" : "none";
       c.el.style.transform = "";
+      c._lastActive = null;
       if (c.labelEl) c.labelEl.style.color = theme.tx;
       if (c.cpsEl) c.cpsEl.style.color = theme.tx;
     }
@@ -7348,18 +7350,34 @@ st._uploadedBlobURL = null;
   function ksLoop() {
     if (!KS_ST.running) return;
     KS_ST.raf = requestAnimationFrame(ksLoop);
+
+    // Keep the animation callback cheap; update the HUD at at most 30 Hz.
+    const now = performance.now();
+    if (now - KS_ST.lastRender < 33) return;
+    KS_ST.lastRender = now;
+
     const cfg = Config.get("mods.keystroke") || {};
     const theme = KS_THEMES[cfg.theme] || KS_THEMES.aero;
-    const now = performance.now();
-    for (const btn of ["LMB", "RMB"]) {
-      const arr = KS_ST.clicks[btn];
-      while (arr.length && arr[0] < now - 1000) arr.shift();
+    const cpsDue = now - KS_ST.lastCpsUpdate >= 100;
+
+    let cps = null;
+    if (cpsDue) {
+      KS_ST.lastCpsUpdate = now;
+      // Use the exact same click history/calculation as the standalone CPS Counter.
+      cps = Input.cpsNow();
     }
+
     for (const c of KS_ST.cells.values()) {
-      const st = c.type === "mouse" ? KS_ST.mouse.get(c.code) : KS_ST.keys.get(c.code);
-      ksPaint(c, !!(st && st.down), theme, cfg, now);
-      if (c.cpsEl) {
-        const t = String(KS_ST.clicks[c.code].length);
+      const keyState = c.type === "mouse" ? KS_ST.mouse.get(c.code) : KS_ST.keys.get(c.code);
+      const active = !!(keyState && keyState.down);
+      const rainbowActive = active && theme.ab === "__rainbow";
+      if (c._lastActive !== active || rainbowActive) {
+        ksPaint(c, active, theme, cfg, now);
+        c._lastActive = active;
+      }
+      if (c.cpsEl && cpsDue) {
+        const count = c.code === "LMB" ? cps.left : cps.right;
+        const t = String(count);
         if (c.cpsEl.textContent !== t) c.cpsEl.textContent = t;
       }
     }
@@ -7367,6 +7385,8 @@ st._uploadedBlobURL = null;
   function ksStartLoop() {
     if (KS_ST.running) return;
     KS_ST.running = true;
+    KS_ST.lastRender = 0;
+    KS_ST.lastCpsUpdate = 0;
     KS_ST.raf = requestAnimationFrame(ksLoop);
   }
   function ksStopLoop() {
@@ -7434,7 +7454,6 @@ st._uploadedBlobURL = null;
         const m = KS_ST.mouse.get(btn) || { down: false };
         if (!m.down) m.down = true;
         KS_ST.mouse.set(btn, m);
-        KS_ST.clicks[btn].push(performance.now());
       };
       st._mu = e => {
         const btn = e.button === 0 ? "LMB" : e.button === 2 ? "RMB" : null;
@@ -7502,8 +7521,6 @@ st._uploadedBlobURL = null;
       if (st._plc) document.removeEventListener("pointerlockchange", st._plc, true);
       KS_ST.keys.clear();
       KS_ST.mouse.clear();
-      KS_ST.clicks.LMB = [];
-      KS_ST.clicks.RMB = [];
       const hud = HUD.get("keystroke");
       if (hud && hud.el) { hud.el.style.display = "none"; hud.el.innerHTML = ""; }
       KS_ST.cells.clear();
