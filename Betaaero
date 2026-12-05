@@ -9115,6 +9115,42 @@ Mods.reg({
     return { start, stop, apply, restore, _forced: forced };
   })();
 
+
+  /* MP3 Player: keep the light appearance from startup, independent of GUI theme */
+  (function () {
+    if (document.getElementById('ac-mp3-light-style')) return;
+    const s = document.createElement('style');
+    s.id = 'ac-mp3-light-style';
+    s.textContent = `
+      .ac-mp3-hud {
+        background: rgba(255,255,255,.96) !important;
+        border: 1px solid #dce5f0 !important;
+        color: #263449 !important;
+        box-shadow: 0 5px 20px rgba(30,55,90,.14) !important;
+        backdrop-filter: blur(8px) !important;
+      }
+      .ac-mp3-hud .ac-mp3-cover {
+        background: linear-gradient(135deg,#dcecff,#b8d5fa) !important;
+        color: #315d91 !important;
+      }
+      .ac-mp3-hud .ac-mp3-cover svg { color: #315d91 !important; }
+      .ac-mp3-hud .ac-mp3-title { color: #263449 !important; }
+      .ac-mp3-hud .ac-mp3-sub { color: #718096 !important; }
+      .ac-mp3-hud .ac-mp3-bar { background: #e8eef6 !important; }
+      .ac-mp3-hud .ac-mp3-bar-fill { background: var(--oc-accent,#3b82f6) !important; }
+      .ac-mp3-hud .ac-mp3-btn {
+        background: #edf3fa !important;
+        color: #40536c !important;
+        border: 1px solid #dce5f0 !important;
+      }
+      .ac-mp3-hud .ac-mp3-btn:hover {
+        color: var(--oc-accent,#3b82f6) !important;
+        background: #e3eefb !important;
+      }
+    `;
+    document.head.appendChild(s);
+  })();
+
   /* ===== Boot ===== */
   Config.load();
 
