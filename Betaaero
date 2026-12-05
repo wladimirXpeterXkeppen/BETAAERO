@@ -3446,48 +3446,97 @@ return 'en';
     }
 
     /* ---- Process message ---- */
+    function retryReceiveTranslation(el) {
+      const attempts = Number(el.dataset.acCtRetry || 0);
+
+      if (attempts >= 3) {
+        el.dataset.acCtDone = 'true';
+        console.warn('[ChatTranslator] receive retry limit reached');
+        return;
+      }
+
+      el.dataset.acCtRetry = String(attempts + 1);
+      el.dataset.acCtDone = 'retry';
+
+      setTimeout(function () {
+        if (
+          st.attached &&
+          el.isConnected &&
+          el.dataset.acCtDone === 'retry'
+        ) {
+          processMessage(el);
+        }
+      }, 1200 * (attempts + 1));
+    }
+
     async function processMessage(el) {
       if (!el || el.nodeType !== 1) return;
+      if (el.dataset.acCtDone === 'processing') return;
+
       if (el.dataset.acCtDone === 'true') {
-        if (cfg('inlineEnabled', true) && !el.querySelector('.ac-ct-inline') && el.dataset.acCtTrans) {
+        if (
+          cfg('inlineEnabled', true) &&
+          !el.querySelector('.ac-ct-inline') &&
+          el.dataset.acCtTrans
+        ) {
           ensureInline(el, el.dataset.acCtTrans, el.dataset.acCtSrc);
         }
         return;
       }
-          const p = parseMessage(el);
-      if (!p) return;
-      if (isBadMessage(p.text)) { el.dataset.acCtDone = 'true'; return; }
 
-      // ★ システムメッセージ: コンテキストにも入れず、翻訳もしない
+      const p = parseMessage(el);
+      if (!p) return;
+
+      if (isBadMessage(p.text)) {
+        el.dataset.acCtDone = 'true';
+        return;
+      }
+
+      // システムメッセージはコンテキストにも入れず、翻訳もしない
       if (isSystemMessage(p.sender, p.text, p.full)) {
         el.dataset.acCtDone = 'true';
         return;
       }
 
-      // ★ コンテキストに追加
       addToContext(p.sender, p.text);
-
       el.dataset.acCtOrig = p.text;
+
       const targetLang = pickTarget(p.text, cfg('receiveMode', 'auto'));
       const detected = detectLangLocal(p.text);
       const sender = (p.hasRole ? '[★] ' : '') + p.sender;
+
       if (detected === targetLang) {
         el.dataset.acCtDone = 'true';
-        if (cfg('boardEnabled', true)) addToBoard(sender, p.text, p.text, langName(detected), true);
+        delete el.dataset.acCtRetry;
+        if (cfg('boardEnabled', true)) {
+          addToBoard(sender, p.text, p.text, langName(detected), true);
+        }
         return;
       }
+
       el.dataset.acCtDone = 'processing';
+
       try {
         const r = await translateText(p.text, targetLang, 'receive');
-        if (!r.text || !r.text.trim()) { el.dataset.acCtDone = 'true'; return; }
+
+        if (!r.text || !r.text.trim()) {
+          retryReceiveTranslation(el);
+          return;
+        }
+
         el.dataset.acCtTrans = r.text;
         el.dataset.acCtSrc = r.src;
         el.dataset.acCtDone = 'true';
+        delete el.dataset.acCtRetry;
+
         ensureInline(el, r.text, r.src);
-        if (cfg('boardEnabled', true)) addToBoard(sender, p.text, r.text, langName(r.src), r.src === targetLang);
+
+        if (cfg('boardEnabled', true)) {
+          addToBoard(sender, p.text, r.text, langName(r.src), r.src === targetLang);
+        }
       } catch (err) {
-        el.dataset.acCtDone = 'true';
         console.error('[ChatTranslator] receive failed:', err);
+        retryReceiveTranslation(el);
       }
     }
 
@@ -3511,27 +3560,51 @@ return 'en';
     }
     function startObserver() {
       if (st.observer) st.observer.disconnect();
-      if (!document.body || !st.messageDataAttribute) return;
+      if (!document.body) return;
+
+      function scanNode(node) {
+        if (!node) return;
+
+        if (node.nodeType === 3) {
+          node = node.parentElement;
+        }
+
+        if (!node || node.nodeType !== 1) return;
+
+        const message = node.matches('.message')
+          ? node
+          : node.closest('.message');
+
+        if (message) processMessage(message);
+
+        if (node.querySelectorAll) {
+          node.querySelectorAll('.message').forEach(processMessage);
+        }
+      }
+
       st.observer = new MutationObserver(function (mutations) {
         mutations.forEach(function (m) {
-          m.addedNodes.forEach(function (node) {
-            if (node.nodeType !== 1) return;
+          if (m.addedNodes) {
+            m.addedNodes.forEach(scanNode);
+          }
 
-            // ★ node 自身が .message かどうか
-            if (node.classList && node.classList.contains('message')) {
-              processMessage(node);
-            }
+          if (m.type === 'characterData') {
+            scanNode(m.target);
+          }
 
-            // ★ node 内の .message を全て処理(セレクタ修正)
-            if (node.querySelectorAll) {
-              node.querySelectorAll('.message').forEach(processMessage);
-            }
-          });
+          if (m.type === 'childList') {
+            scanNode(m.target);
+          }
         });
       });
-      st.observer.observe(document.body, { childList: true, subtree: true });
 
-      // ★ 起動時に既存メッセージを処理
+      st.observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true
+      });
+
+      // 起動時に既存メッセージも処理
       document.querySelectorAll('.message').forEach(processMessage);
     }
     function stopObserver() {
