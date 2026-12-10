@@ -1,0 +1,122 @@
+(() => {
+  const A = AeroClient;
+  // 二重登録を防ぐ
+  if (A.Mods.get('double-click-v2')) { console.log('[dc-v2] already loaded'); return; }
+
+  A.Mods.reg({
+    id: 'double-click-v2',
+    name: 'Double Click v2',
+    category: 'Gameplay',
+    icon: 'svg:mouseClick',
+    description: '1 real click → 2 synthetic clicks with polling delay',
+    defaultEnabled: false,
+    settings: [
+      { id: 'onlyWhenLocked', type: 'toggle', label: 'Only when pointer locked', default: true },
+      // ゲームループに「押されている」と認識させるための遅延（ミリ秒）
+      { id: 'holdDelayMs',    type: 'slider', label: 'Hold delay (ms)',             min: 1, max: 50, step: 1, default: 15 },
+      { id: 'extraCycles',    type: 'slider', label: 'Extra cycles per click',    min: 1, max: 3, step: 1, default: 1 }
+    ],
+
+    init() {
+      const self = this;
+      self._downTarget = null;
+      self._downButton = 0;
+      self._installed = false;
+
+      const cfg = () => A.Config.get('mods.double-click-v2') || {};
+      const isLocked = () => document.pointerLockElement !== null;
+
+      // 合成イベントのサイクルを発火する関数
+      function fireCycle(target, button) {
+        const s = cfg();
+        const holdDelay = s.holdDelayMs ?? 15; // デフォルト15msに延長
+        const base = {
+          bubbles: true, cancelable: true, view: window,
+          button: button, buttons: 1, detail: 1,
+          clientX: innerWidth / 2, clientY: innerHeight / 2
+        };
+
+        // 1. 押し込みイベントを発行
+        try {
+          const pd = new PointerEvent('pointerdown', { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true });
+          Object.defineProperty(pd, '__synth', { value: true });
+          target.dispatchEvent(pd);
+        } catch (_) {}
+        const md = new MouseEvent('mousedown', base);
+        Object.defineProperty(md, '__synth', { value: true });
+        target.dispatchEvent(md);
+
+        // 2. holdDelayミリ秒待機（ゲームのポーリング対策）
+        setTimeout(() => {
+          // 3. 離しイベントを発行
+          try {
+            const pu = new PointerEvent('pointerup', { ...base, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true });
+            Object.defineProperty(pu, '__synth', { value: true });
+            target.dispatchEvent(pu);
+          } catch (_) {}
+          const mu = new MouseEvent('mouseup', { ...base, buttons: 0 });
+          Object.defineProperty(mu, '__synth', { value: true });
+          target.dispatchEvent(mu);
+          const clk = new MouseEvent('click', { ...base, buttons: 0 });
+          Object.defineProperty(clk, '__synth', { value: true });
+          target.dispatchEvent(clk);
+        }, holdDelay);
+      }
+
+      function onDown(e) {
+        if (e.__synth) return; // 合成イベントは無視
+        self._downTarget = e.target;
+        self._downButton = e.button;
+      }
+
+      function onUp(e) {
+        if (e.__synth) return; // 合成イベントは無視
+        if (!self._downTarget) return;
+        const target = self._downTarget;
+        const button = self._downButton;
+        self._downTarget = null;
+
+        if (button !== 0) return; // 左クリックのみ
+        const s = cfg();
+        if (s.onlyWhenLocked !== false && !isLocked()) return;
+
+        // 実際のマウスアップが完了してから、合成サイクルを開始
+        setTimeout(() => {
+          const n = Math.max(1, Math.min(3, s.extraCycles || 1));
+          for (let i = 0; i < n; i++) {
+            // 複数サイクルの間隔を少し空ける（10ms）
+            setTimeout(() => fireCycle(target, button), i * 10);
+          }
+        }, 5); // 実際のイベント処理との競合を避けるため少し待つ
+      }
+
+      self._onDown = onDown;
+      self._onUp = onUp;
+
+      self._install = () => {
+        if (self._installed) return;
+        // captureフェーズで監視し、ゲーム側の処理より先に介入
+        document.addEventListener('pointerdown', onDown, true);
+        document.addEventListener('pointerup',   onUp,   true);
+        self._installed = true;
+      };
+      self._uninstall = () => {
+        if (!self._installed) return;
+        document.removeEventListener('pointerdown', onDown, true);
+        document.removeEventListener('pointerup',   onUp,   true);
+        self._installed = false;
+      };
+    },
+
+    apply(enabled) {
+      if (enabled) this._install();
+      else this._uninstall();
+    },
+
+    destroy() {
+      this._uninstall && this._uninstall();
+    }
+  });
+
+  console.log('%c[double-click-v2] plugin registered', 'color:#93c5fd;font-weight:bold');
+})();
