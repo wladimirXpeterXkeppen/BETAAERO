@@ -1,0 +1,305 @@
+(function () {
+  'use strict';
+
+  const API = window.AeroClient;
+  if (!API || !API.Mods || !API.Game) {
+    console.error('[FullBright] AeroClient API not found.');
+    return;
+  }
+
+  const MOD_ID = 'fullbright';
+
+  try {
+    const oldMod = API.Mods.get && API.Mods.get(MOD_ID);
+    if (oldMod && API.Mods.unreg) API.Mods.unreg(MOD_ID);
+  } catch (_) {}
+
+  const unwrap = (o) => {
+    let c = o;
+    for (let i = 0; i < 10; i++) {
+      const r = c && (c.__v_raw || c._rawValue);
+      if (!r || r === c) break;
+      c = r;
+    }
+    return c;
+  };
+
+  const mod = API.Mods.reg({
+    id: MOD_ID,
+    name: 'FullBright',
+    category: 'Visual',
+    icon: 'svg:sun',
+    description: 'Uniform fullbright via shader uniform override (fixed 0-1 range)',
+    defaultEnabled: false,
+    settings: [
+      { id: 'intensity', type: 'slider', label: 'Intensity', min: 0, max: 1, step: 0.05, default: 1.0 },
+      { id: 'overrideSky', type: 'toggle', label: 'Sky Light (0-1 range)', default: true },
+      { id: 'overrideCave', type: 'toggle', label: 'Cave Light (0-1 range)', default: true },
+      { id: 'applyToTransparent', type: 'toggle', label: 'Apply to Transparent', default: true }
+    ],
+
+    init() {
+      const st = this;
+      st._enabled = false;
+      st._destroyed = false;
+      st._renderer = null;
+      st._origRender = null;
+      st._wrappedRender = null;
+      st._chunkMgr = null;
+      st._pollTimer = 0;
+      // 保存は「無効化時に元に戻す」ためだけに使う
+      st._originalUniforms = new WeakMap();
+      st._lastError = null;
+    },
+
+    _resolveChunkMgr() {
+      const gw = API.Game.world();
+      if (!gw) return null;
+      let cm = null;
+      try { cm = unwrap(gw.chunkManager); } catch (_) {}
+      if (!cm && gw.systemsManager) {
+        const systems = unwrap(gw.systemsManager.activeSystems) || [];
+        for (let i = 0; i < systems.length; i++) {
+          const sys = unwrap(systems[i]);
+          if (sys && sys.material && sys.notTranspMaterial) {
+            cm = sys;
+            break;
+          }
+        }
+      }
+      return cm;
+    },
+
+    _saveUniforms(material) {
+      const st = this;
+      if (!material || !material.uniforms) return;
+      if (st._originalUniforms.has(material)) return;
+
+      const save = {};
+      try {
+        const uSky = material.uniforms.u_lightLevel;
+        if (uSky && uSky.value) {
+          if (uSky.value.x !== undefined) {
+            save.sky = { type: 'vec3', x: uSky.value.x, y: uSky.value.y, z: uSky.value.z };
+          } else if (Array.isArray(uSky.value)) {
+            save.sky = { type: 'array', value: uSky.value.slice() };
+          }
+        }
+        const uCave = material.uniforms.u_lightLevelMin;
+        if (uCave) save.cave = uCave.value;
+      } catch (_) {}
+      st._originalUniforms.set(material, save);
+    },
+
+    // ==========================================
+    // 重要: maxVal = 1.0（0-15ではなく0-1）
+    // ==========================================
+    _applyFullBright(material, intensity, skyOn, caveOn) {
+      if (!material || !material.uniforms) return false;
+
+      try {
+        const SKY_TARGET = 1.0;   // ★ 0-1範囲の最大値
+        const CAVE_TARGET = 1.0;  // ★ 0-1範囲の最大値
+
+        if (skyOn) {
+          const uSky = material.uniforms.u_lightLevel;
+          if (uSky && uSky.value) {
+            if (uSky.value.x !== undefined) {
+              // 現在値から1.0へブレンド
+              uSky.value.x = uSky.value.x + (SKY_TARGET - uSky.value.x) * intensity;
+              uSky.value.y = uSky.value.y + (SKY_TARGET - uSky.value.y) * intensity;
+              uSky.value.z = uSky.value.z + (SKY_TARGET - uSky.value.z) * intensity;
+            } else if (Array.isArray(uSky.value)) {
+              uSky.value[0] = uSky.value[0] + (SKY_TARGET - uSky.value[0]) * intensity;
+              uSky.value[1] = uSky.value[1] + (SKY_TARGET - uSky.value[1]) * intensity;
+              uSky.value[2] = uSky.value[2] + (SKY_TARGET - uSky.value[2]) * intensity;
+            }
+          }
+        }
+
+        if (caveOn) {
+          const uCave = material.uniforms.u_lightLevelMin;
+          if (uCave) {
+            uCave.value = uCave.value + (CAVE_TARGET - uCave.value) * intensity;
+          }
+        }
+      } catch (err) {
+        this._lastError = String(err);
+      }
+
+      return true;
+    },
+
+    _restoreUniforms(material) {
+      const st = this;
+      if (!material || !material.uniforms) return;
+      const save = st._originalUniforms.get(material);
+      if (!save) return;
+
+      try {
+        if (save.sky) {
+          const uSky = material.uniforms.u_lightLevel;
+          if (uSky && uSky.value) {
+            if (save.sky.type === 'vec3' && uSky.value.x !== undefined) {
+              uSky.value.x = save.sky.x;
+              uSky.value.y = save.sky.y;
+              uSky.value.z = save.sky.z;
+            } else if (save.sky.type === 'array') {
+              uSky.value = save.sky.value.slice();
+            }
+          }
+        }
+        if (save.cave !== undefined) {
+          const uCave = material.uniforms.u_lightLevelMin;
+          if (uCave) uCave.value = save.cave;
+        }
+      } catch (_) {}
+    },
+
+    _installRenderHook() {
+      const st = this;
+      const gw = API.Game.world();
+      if (!gw || !gw.threeScene) return false;
+
+      const renderer = unwrap(gw.threeScene.renderer);
+      if (!renderer) return false;
+
+      if (renderer._fullbrightHooked) {
+        try { renderer.render = renderer._fullbrightOrig; } catch (_) {}
+      }
+
+      renderer._fullbrightHooked = true;
+      renderer._fullbrightOrig = renderer.render;
+      const originalRender = renderer.render;
+      st._renderer = renderer;
+      st._origRender = originalRender;
+
+      const wrapped = function (s, cam) {
+        if (!API.Mods.on(MOD_ID)) {
+          return originalRender.call(this, s, cam);
+        }
+
+        if (!st._chunkMgr) st._chunkMgr = st._resolveChunkMgr();
+
+        try {
+          const cfg = st._cfg || {};
+          const intensity = Math.max(0, Math.min(1, Number(cfg.intensity ?? 1.0)));
+          const skyOn = cfg.overrideSky !== false;
+          const caveOn = cfg.overrideCave !== false;
+          const applyTransparent = cfg.applyToTransparent !== false;
+
+          if (st._chunkMgr && intensity > 0.001) {
+            const notTransp = unwrap(st._chunkMgr.notTranspMaterial);
+            const transp = unwrap(st._chunkMgr.material);
+
+            if (notTransp) {
+              st._saveUniforms(notTransp);
+              st._applyFullBright(notTransp, intensity, skyOn, caveOn);
+            }
+            if (applyTransparent && transp) {
+              st._saveUniforms(transp);
+              st._applyFullBright(transp, intensity, skyOn, caveOn);
+            }
+          }
+        } catch (err) {
+          st._lastError = String(err);
+        }
+
+        return originalRender.call(this, s, cam);
+      };
+      wrapped._fullbrightOwner = st;
+
+      renderer.render = wrapped;
+      st._wrappedRender = wrapped;
+      return true;
+    },
+
+    _uninstallRenderHook() {
+      const st = this;
+      if (st._renderer && st._wrappedRender && st._renderer.render === st._wrappedRender) {
+        try { st._renderer.render = st._origRender; } catch (_) {}
+        st._renderer._fullbrightHooked = false;
+      }
+      if (st._chunkMgr) {
+        const notTransp = unwrap(st._chunkMgr.notTranspMaterial);
+        const transp = unwrap(st._chunkMgr.material);
+        if (notTransp) st._restoreUniforms(notTransp);
+        if (transp) st._restoreUniforms(transp);
+      }
+      st._renderer = null;
+      st._origRender = null;
+      st._wrappedRender = null;
+      st._originalUniforms = new WeakMap();
+    },
+
+    _startPoll() {
+      const st = this;
+      if (st._pollTimer) return;
+      const poll = () => {
+        if (!st._enabled || st._destroyed) { st._pollTimer = 0; return; }
+
+        const gw = API.Game.world();
+        if (gw && gw.threeScene) {
+          const renderer = unwrap(gw.threeScene.renderer);
+          if (renderer && (!renderer._fullbrightHooked || renderer.render !== st._wrappedRender)) {
+            st._installRenderHook();
+          }
+        }
+
+        const newCm = st._resolveChunkMgr();
+        if (newCm && newCm !== st._chunkMgr) {
+          if (st._chunkMgr) {
+            const oldNT = unwrap(st._chunkMgr.notTranspMaterial);
+            const oldT = unwrap(st._chunkMgr.material);
+            if (oldNT) st._restoreUniforms(oldNT);
+            if (oldT) st._restoreUniforms(oldT);
+          }
+          st._chunkMgr = newCm;
+          st._originalUniforms = new WeakMap();
+        }
+
+        st._pollTimer = setTimeout(poll, 1000);
+      };
+      st._pollTimer = setTimeout(poll, 500);
+    },
+
+    _stopPoll() {
+      if (this._pollTimer) {
+        clearTimeout(this._pollTimer);
+        this._pollTimer = 0;
+      }
+    },
+
+    apply(enabled, store) {
+      const st = this;
+      st._enabled = !!enabled;
+      st._cfg = store || {};
+      st._lastError = null;
+
+      if (st._enabled) {
+        st._chunkMgr = st._resolveChunkMgr();
+        st._installRenderHook();
+        st._startPoll();
+      } else {
+        st._stopPoll();
+        st._uninstallRenderHook();
+      }
+    },
+
+    destroy() {
+      const st = this;
+      st._destroyed = true;
+      st._enabled = false;
+      st._stopPoll();
+      st._uninstallRenderHook();
+    }
+  });
+
+  try {
+    if (mod && API.Mods.bootMod) API.Mods.bootMod(mod);
+  } catch (error) {
+    console.warn('[FullBright] boot failed:', error);
+  }
+
+  console.log('%c[FullBright] 0-1範囲修正版を登録しました。', 'color:#22c55e;font-weight:bold;');
+})();
