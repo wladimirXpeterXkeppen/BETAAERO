@@ -1,0 +1,173 @@
+(() => {
+  const A = AeroClient;
+  if (A.Mods.get('auto-hold')) { console.log('[auto-hold] already loaded'); return; }
+
+  A.Mods.reg({
+    id: 'auto-hold',
+    name: 'Auto Hold (Mine)',
+    category: 'Gameplay',
+    icon: 'svg:mouseClick',
+    description: 'Automatically holds left mouse button for continuous mining',
+    defaultEnabled: false,
+    settings: [
+      { id: 'keybind', type: 'keybind', label: 'Toggle key', default: 'KeyG' },
+      { id: 'onlyWhenLocked', type: 'toggle', label: 'Only when pointer locked', default: true },
+      { id: 'reholdDelayMs', type: 'slider', label: 'Re-hold after real click (ms)', min: 0, max: 200, step: 10, default: 50 },
+      { id: 'targetMode', type: 'dropdown', label: 'Target', options: [
+        { value: 'canvas', label: 'Game canvas' },
+        { value: 'document', label: 'Document' },
+        { value: 'lockElement', label: 'Pointer-locked element' }
+      ], default: 'canvas' }
+    ],
+    init() {
+      const self = this;
+      self._holding = false;
+      self._target = null;
+      self._installed = false;
+      self._reholdTimer = null;
+
+      const cfg = () => A.Config.get('mods.auto-hold') || {};
+      const isLocked = () => document.pointerLockElement !== null;
+
+      function pickTarget() {
+        const mode = cfg().targetMode || 'canvas';
+        if (mode === 'document') return document;
+        if (mode === 'lockElement') {
+          return document.pointerLockElement
+            || document.getElementById('game')
+            || document.querySelector('canvas')
+            || document.body;
+        }
+        return document.getElementById('game')
+          || document.querySelector('canvas')
+          || document.body;
+      }
+
+      const base = () => ({
+        bubbles: true, cancelable: true, view: window,
+        button: 0, buttons: 1, detail: 1,
+        clientX: innerWidth / 2, clientY: innerHeight / 2
+      });
+
+      function synthDown(target) {
+        try {
+          const pd = new PointerEvent('pointerdown', {
+            ...base(), pointerId: 1, pointerType: 'mouse', isPrimary: true
+          });
+          Object.defineProperty(pd, '__synth', { value: true });
+          target.dispatchEvent(pd);
+        } catch (_) {}
+        const md = new MouseEvent('mousedown', base());
+        Object.defineProperty(md, '__synth', { value: true });
+        target.dispatchEvent(md);
+      }
+
+      function synthUp(target) {
+        try {
+          const pu = new PointerEvent('pointerup', {
+            ...base(), buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true
+          });
+          Object.defineProperty(pu, '__synth', { value: true });
+          target.dispatchEvent(pu);
+        } catch (_) {}
+        const mu = new MouseEvent('mouseup', { ...base(), buttons: 0 });
+        Object.defineProperty(mu, '__synth', { value: true });
+        target.dispatchEvent(mu);
+        const clk = new MouseEvent('click', { ...base(), buttons: 0 });
+        Object.defineProperty(clk, '__synth', { value: true });
+        target.dispatchEvent(clk);
+      }
+
+      function startHold() {
+        if (self._holding) return;
+        const target = pickTarget();
+        self._target = target;
+        self._holding = true;
+        synthDown(target);
+        console.log('%c[auto-hold] holding', 'color:#93c5fd', target);
+      }
+
+      function stopHold() {
+        if (!self._holding) return;
+        const target = self._target || pickTarget();
+        self._holding = false;
+        self._target = null;
+        synthUp(target);
+        console.log('%c[auto-hold] released', 'color:#93c5fd');
+      }
+
+      function toggle() {
+        if (self._holding) stopHold();
+        else startHold();
+      }
+
+      // 実マウスが離されたら、自動長押しを再開する
+      function onRealUp(e) {
+        if (e.__synth) return;
+        if (!self._holding) return;
+        const delay = cfg().reholdDelayMs ?? 50;
+        if (delay <= 0) return;
+        if (self._reholdTimer) clearTimeout(self._reholdTimer);
+        self._reholdTimer = setTimeout(() => {
+          self._reholdTimer = null;
+          if (!self._holding) return;
+          if (cfg().onlyWhenLocked !== false && !isLocked()) {
+            stopHold();
+            return;
+          }
+          const target = self._target || pickTarget();
+          synthDown(target);
+        }, delay);
+      }
+
+      function isTextTyping() {
+        const a = document.activeElement;
+        if (!a) return false;
+        if (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA') return true;
+        return !!a.isContentEditable;
+      }
+
+      function onKey(e) {
+        if (e.repeat) return;
+        if (isTextTyping()) return;
+        if (A.GUI.isOpen && A.GUI.isOpen()) return;
+        if (document.querySelector('.ac-modal-mask')) return;
+        if (document.body.classList.contains('ac-editing')) return;
+        const k = cfg().keybind || 'KeyG';
+        if (e.code !== k) return;
+        if (cfg().onlyWhenLocked !== false && !isLocked()) return;
+        e.preventDefault();
+        e.stopPropagation();
+        toggle();
+      }
+
+      self._onKey = onKey;
+      self._onRealUp = onRealUp;
+
+      self._install = () => {
+        if (self._installed) return;
+        window.addEventListener('keydown', onKey, true);
+        document.addEventListener('pointerup', onRealUp, true);
+        document.addEventListener('mouseup', onRealUp, true);
+        self._installed = true;
+      };
+      self._uninstall = () => {
+        if (!self._installed) return;
+        window.removeEventListener('keydown', onKey, true);
+        document.removeEventListener('pointerup', onRealUp, true);
+        document.removeEventListener('mouseup', onRealUp, true);
+        if (self._holding) stopHold();
+        self._installed = false;
+      };
+    },
+    apply(enabled) {
+      if (enabled) this._install();
+      else this._uninstall();
+    },
+    destroy() {
+      this._uninstall && this._uninstall();
+    }
+  });
+
+  console.log('%c[auto-hold] plugin registered', 'color:#93c5fd;font-weight:bold');
+})();
