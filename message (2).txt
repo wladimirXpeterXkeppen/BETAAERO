@@ -1,0 +1,239 @@
+(() => {
+  const A = AeroClient;
+  if (A.Mods.get('socd')) { console.log('[socd] already loaded'); return; }
+
+  const KEY_MAP = {
+    KeyA: { key: 'a', keyCode: 65 },
+    KeyD: { key: 'd', keyCode: 68 },
+    KeyW: { key: 'w', keyCode: 87 },
+    KeyS: { key: 's', keyCode: 83 },
+    ArrowLeft:  { key: 'ArrowLeft',  keyCode: 37 },
+    ArrowRight: { key: 'ArrowRight', keyCode: 39 },
+    ArrowUp:    { key: 'ArrowUp',    keyCode: 38 },
+    ArrowDown:  { key: 'ArrowDown',  keyCode: 40 }
+  };
+  const OPPOSITE_PAIRS = [
+    ['KeyA', 'KeyD'],
+    ['KeyW', 'KeyS'],
+    ['ArrowLeft', 'ArrowRight'],
+    ['ArrowUp', 'ArrowDown']
+  ];
+  const WASD   = ['KeyA', 'KeyD', 'KeyW', 'KeyS'];
+  const ARROWS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
+
+  A.Mods.reg({
+    id: 'socd',
+    name: 'SOCD Cleaner',
+    category: 'Controls',
+    icon: 'svg:keyboard',
+    description: 'Clean opposite-key input (Last / First / Neutral modes)',
+    defaultEnabled: false,
+    settings: [
+      { id: 'mode', type: 'dropdown', label: 'SOCD mode', options: [
+        { value: 'last',    label: 'Last Key Wins' },
+        { value: 'first',   label: 'First Key Wins' },
+        { value: 'neutral', label: 'Neutral (cancel both)' }
+      ], default: 'last' },
+      { id: 'keySet', type: 'dropdown', label: 'Keys to clean', options: [
+        { value: 'wasd',   label: 'WASD only' },
+        { value: 'arrows', label: 'Arrow keys only' },
+        { value: 'both',   label: 'WASD + Arrows' }
+      ], default: 'both' },
+      { id: 'syncShift', type: 'toggle', label: 'Resend keydown on Shift change', default: true },
+      { id: 'ignoreModifiers', type: 'toggle', label: 'Ignore when Ctrl/Alt/Meta held', default: true }
+    ],
+
+    init() {
+      const self = this;
+      self._physical   = [];
+      self._gameActive = new Set();
+      self._shiftHeld  = false;
+      self._installed  = false;
+
+      const cfg = () => A.Config.get('mods.socd') || {};
+
+      const activeKeys = () => {
+        const ks = cfg().keySet || 'both';
+        if (ks === 'wasd')   return WASD;
+        if (ks === 'arrows') return ARROWS;
+        return WASD.concat(ARROWS);
+      };
+
+      const resolveKeyName = (code) => {
+        const info = KEY_MAP[code];
+        if (!info) return code;
+        let key = info.key;
+        if (self._shiftHeld && key.length === 1 && /[a-z]/.test(key)) key = key.toUpperCase();
+        return key;
+      };
+
+      const createEvent = (type, code, opts = {}) => {
+        const info = KEY_MAP[code] || { key: code, keyCode: 0 };
+        const ev = new KeyboardEvent(type, {
+          key: resolveKeyName(code),
+          code: code,
+          keyCode: info.keyCode,
+          which: info.keyCode,
+          shiftKey: self._shiftHeld,
+          ctrlKey: false, altKey: false, metaKey: false,
+          repeat: !!opts.repeat,
+          bubbles: true, cancelable: true, composed: true
+        });
+        try {
+          Object.defineProperty(ev, 'keyCode', { get: () => info.keyCode });
+          Object.defineProperty(ev, 'which',   { get: () => info.keyCode });
+        } catch (_) {}
+        return ev;
+      };
+
+      const dispatch = (type, code, opts) => {
+        document.dispatchEvent(createEvent(type, code, opts));
+      };
+
+      const computeDesired = () => {
+        const mode = cfg().mode || 'last';
+        const desired = new Set(self._physical);
+        for (const [a, b] of OPPOSITE_PAIRS) {
+          if (!desired.has(a) || !desired.has(b)) continue;
+          if (mode === 'neutral') {
+            desired.delete(a); desired.delete(b);
+          } else if (mode === 'first') {
+            const ia = self._physical.indexOf(a);
+            const ib = self._physical.indexOf(b);
+            if (ia < ib) desired.delete(b); else desired.delete(a);
+          } else { // last
+            const ia = self._physical.lastIndexOf(a);
+            const ib = self._physical.lastIndexOf(b);
+            if (ia < ib) desired.delete(a); else desired.delete(b);
+          }
+        }
+        return desired;
+      };
+
+      const reconcile = () => {
+        const desired = computeDesired();
+        for (const code of Array.from(self._gameActive)) {
+          if (!desired.has(code)) {
+            dispatch('keyup', code);
+            self._gameActive.delete(code);
+          }
+        }
+        for (const code of desired) {
+          if (!self._gameActive.has(code)) {
+            dispatch('keydown', code);
+            self._gameActive.add(code);
+          }
+        }
+      };
+
+      const refreshForShift = () => {
+        for (const code of self._gameActive) {
+          dispatch('keydown', code, { repeat: true });
+        }
+      };
+
+      const isTypingContext = () => {
+        const a = document.activeElement;
+        if (!a) return false;
+        if (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA') {
+          const r = a.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return false;
+          return true;
+        }
+        return !!a.isContentEditable;
+      };
+
+      const onKeyDown = (e) => {
+        if (!e.isTrusted) return;
+        if (!A.Mods.on('socd')) return;
+        if (isTypingContext()) return;
+
+        if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+          if (!self._shiftHeld) {
+            self._shiftHeld = true;
+            if (cfg().syncShift !== false) refreshForShift();
+          }
+          return;
+        }
+
+        if (!activeKeys().includes(e.code)) return;
+        if (cfg().ignoreModifiers !== false && (e.ctrlKey || e.altKey || e.metaKey)) return;
+
+        e.stopImmediatePropagation();
+        e.preventDefault();
+
+        if (!self._physical.includes(e.code)) {
+          self._physical.push(e.code);
+          reconcile();
+        }
+      };
+
+      const onKeyUp = (e) => {
+        if (!e.isTrusted) return;
+        if (!A.Mods.on('socd')) return;
+
+        if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+          if (self._shiftHeld) {
+            self._shiftHeld = false;
+            if (cfg().syncShift !== false) refreshForShift();
+          }
+          return;
+        }
+
+        if (!activeKeys().includes(e.code)) return;
+        if (cfg().ignoreModifiers !== false && (e.ctrlKey || e.altKey || e.metaKey)) return;
+
+        e.stopImmediatePropagation();
+        e.preventDefault();
+
+        self._physical = self._physical.filter(k => k !== e.code);
+        reconcile();
+      };
+
+      const reset = () => {
+        self._shiftHeld  = false;
+        self._physical   = [];
+        self._gameActive.clear();
+      };
+
+      self._reconcile = reconcile;
+      self._reset = reset;
+      self._onKeyDown = onKeyDown;
+      self._onKeyUp   = onKeyUp;
+
+      self._install = () => {
+        if (self._installed) return;
+        window.addEventListener('keydown', onKeyDown, true);
+        window.addEventListener('keyup',   onKeyUp,   true);
+        window.addEventListener('blur',    reset);
+        window.addEventListener('focus',   reset);
+        self._installed = true;
+      };
+      self._uninstall = () => {
+        if (!self._installed) return;
+        window.removeEventListener('keydown', onKeyDown, true);
+        window.removeEventListener('keyup',   onKeyUp,   true);
+        window.removeEventListener('blur',    reset);
+        window.removeEventListener('focus',   reset);
+        reset();
+        self._installed = false;
+      };
+    },
+
+    apply(enabled, store) {
+      if (enabled) {
+        this._install();
+        // モード / keySet の変更を即座に反映
+        if (this._reconcile) this._reconcile();
+      } else {
+        this._uninstall();
+      }
+    },
+
+    destroy() {
+      this._uninstall && this._uninstall();
+    }
+  });
+
+  console.log('%c[socd] plugin registered', 'color:#93c5fd;font-weight:bold');
+})();
