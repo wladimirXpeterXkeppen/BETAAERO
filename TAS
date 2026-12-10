@@ -1,0 +1,608 @@
+/* ============================================================
+   Slow Time v14 — AeroClient Plugin
+   Ported from minefunTick / スロータイム v13 + v14 improvements
+
+   v14 changes:
+   - 位置差分ベースの巻き戻し (平滑化遅延による振動を排除)
+   - verticalRewind: safe / full / off (落下時のグラつき対策)
+   - 1フレームあたりの巻き戻し量に上限 (瞬間移動・バウンド防止)
+   - 着地フレームの縦巻き戻しスキップ (地面から浮くのを防止)
+   - テレポート/リスポーン検出 (5ブロック超は無視)
+
+   Usage:
+   - MODS → Slow Time → OPTIONS で設定
+   - ゲーム中 G キー (変更可) でスローON/OFF
+   ============================================================ */
+(function () {
+    'use strict';
+
+    if (!window.AeroClient || !window.AeroClient.Mods) {
+        console.warn('[SlowTime] AeroClient not found — abort');
+        return;
+    }
+
+    const Mods = window.AeroClient.Mods;
+    const Game = window.AeroClient.Game;
+
+    const MOD_ID = 'slowtime';
+
+    /* ============================================================
+       State
+       ============================================================ */
+    let _cfg = {};
+    let _applied = false;
+
+    // Slow time
+    let _isSlow = false;
+    let _rafId = null;
+    let _lastFrameTs = 0;
+    let _lastPos = null;      // 前フレームの基準位置 (巻き戻し後)
+    let _prevVy = 0;          // 前フレームの縦速度 (着地判定用)
+    let _overlay = null;
+
+    // Place CT
+    let _npcSys = null;
+    let _npcTimer = 0;
+    let _npcAggTimer = 0;
+    let _npcPatched = false;
+    let _origPlaceBlock = null;
+
+    let _rightMBDown = false;
+    let _pendingClick = false;
+    let _pendingClickTime = 0;
+    let _placedSinceLastClick = false;
+    let _rightMBForceUntil = 0;
+    let _cleanupTimer = 0;
+
+    // Attack CT
+    let _atkSys = null;
+    let _atkTimer = 0;
+    let _atkAggTimer = 0;
+    let _atkPatched = false;
+
+    // Arm
+    let _armSys = null;
+    let _armObj = null;
+    let _armOrigVisible = null;
+    let _armTickId = 0;
+
+    /* ============================================================
+       Helpers
+       ============================================================ */
+    function getGameWorld() {
+        try { return Game.world(); } catch (_) { return null; }
+    }
+
+    function isTextFocused() {
+        const a = document.activeElement;
+        if (!a) return false;
+        if (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA') {
+            const r = a.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) return false;
+            return true;
+        }
+        return !!a.isContentEditable;
+    }
+
+    /* ============================================================
+       Slow time (v14: position-delta rewind)
+       ============================================================ */
+    function _loop(ts) {
+        if (!_isSlow) { _rafId = null; return; }
+        _rafId = requestAnimationFrame(_loop);
+
+        const gw = getGameWorld();
+        if (!gw || !gw.time || !gw.player) {
+            _lastFrameTs = 0; _lastPos = null; _prevVy = 0;
+            return;
+        }
+
+        const now = (typeof ts === 'number') ? ts : performance.now();
+        if (_lastFrameTs === 0) { _lastFrameTs = now; return; }
+        const frameDelta = now - _lastFrameTs;
+        _lastFrameTs = now;
+        if (frameDelta <= 0 || frameDelta > 200) { _lastPos = null; return; }
+
+        const slowFactor     = (_cfg.slowFactor     != null ? _cfg.slowFactor     : 15)  / 100;
+        const rewindStrength = (_cfg.rewindStrength != null ? _cfg.rewindStrength : 100) / 100;
+        const playerRewind   = (_cfg.playerRewind   != null ? _cfg.playerRewind   : 50)  / 100;
+        const vMode          = _cfg.verticalRewind  || 'safe';
+
+        // ---- 1. 時間減速 ----
+        const diff = frameDelta * (1 - slowFactor) * rewindStrength;
+        const t = gw.time.elapsedTimeMs - diff;
+        gw.time.elapsedTimeMs = (isFinite(t) && t > 0) ? t : 0;
+
+        const p = gw.player;
+        if (!p.position) return;
+
+        // ---- 2. 位置巻き戻し (実移動量ベース) ----
+        if (_lastPos && playerRewind > 0) {
+            const dx = p.position.x - _lastPos.x;
+            const dy = p.position.y - _lastPos.y;
+            const dz = p.position.z - _lastPos.z;
+
+            // テレポート / リスポーン検出 (25 = 5ブロック²)
+            if (dx * dx + dy * dy + dz * dz > 25) {
+                _lastPos = { x: p.position.x, y: p.position.y, z: p.position.z };
+                _prevVy = 0;
+                return;
+            }
+
+            const dtSec = frameDelta / 1000;
+            const vy    = dtSec > 0 ? (dy / dtSec) : 0;
+            const isFalling = vy < -4;                    // 4 b/s 以上で落下とみなす
+            const landing   = _prevVy < -4 && vy > -1;    // 落下→停止 = 着地
+
+            // --- 横方向: 常に巻き戻し (上限あり) ---
+            const maxH = 0.5;
+            let rx = dx * playerRewind;
+            let rz = dz * playerRewind;
+            if (Math.abs(rx) > maxH) rx = Math.sign(rx) * maxH;
+            if (Math.abs(rz) > maxH) rz = Math.sign(rz) * maxH;
+            p.position.x -= rx;
+            p.position.z -= rz;
+
+            // --- 縦方向: モード依存 ---
+            let ry = 0;
+            if (vMode === 'full') {
+                ry = dy * playerRewind;
+            } else if (vMode === 'safe') {
+                if (!isFalling) ry = dy * playerRewind;   // 落下中は縦巻き戻し無効
+            }
+            // 'off' は ry 常に 0
+
+            // 1フレーム上限 (バウンド防止)
+            const maxV = 0.06;
+            if (Math.abs(ry) > maxV) ry = Math.sign(ry) * maxV;
+
+            // 着地フレームはスキップ (地面から浮くのを防ぐ)
+            if (landing) ry = 0;
+
+            p.position.y -= ry;
+
+            // 非有限値ガード
+            if (!isFinite(p.position.x)) p.position.x = 0;
+            if (!isFinite(p.position.y)) p.position.y = 0;
+            if (!isFinite(p.position.z)) p.position.z = 0;
+
+            _prevVy = vy;
+        }
+
+        // 次フレームの基準位置 (巻き戻し後)
+        _lastPos = { x: p.position.x, y: p.position.y, z: p.position.z };
+    }
+
+    function _startSlow() {
+        if (_isSlow) return;
+        _isSlow = true;
+        _lastFrameTs = 0;
+        _lastPos = null;
+        _prevVy = 0;
+        if (_rafId == null) _rafId = requestAnimationFrame(_loop);
+        _updateOverlay();
+    }
+
+    function _stopSlow() {
+        if (!_isSlow) return;
+        _isSlow = false;
+        if (_rafId != null) { cancelAnimationFrame(_rafId); _rafId = null; }
+        _lastPos = null;
+        _prevVy = 0;
+        _updateOverlay();
+    }
+
+    function _toggleSlow() {
+        if (_isSlow) _stopSlow();
+        else _startSlow();
+    }
+
+    function _updateOverlay() {
+        if (!_overlay) return;
+        const show = _isSlow && _cfg.showOverlay !== false;
+        _overlay.style.opacity = show ? '1' : '0';
+        if (show) {
+            const pct = Math.round(_cfg.slowFactor != null ? _cfg.slowFactor : 15);
+            _overlay.textContent = '\uD83D\uDC22 SLOW ' + pct + '%';
+        }
+    }
+
+    /* ============================================================
+       Minecraft-style block placement
+       ============================================================ */
+    function _onMouseDown(e) {
+        if (e.button !== 2) return;
+        if (!Mods.on(MOD_ID)) return;
+
+        _rightMBDown = true;
+        _pendingClick = true;
+        _pendingClickTime = performance.now();
+        _placedSinceLastClick = false;
+        _rightMBForceUntil = performance.now() + 50;
+
+        const gw = getGameWorld();
+        if (gw && gw.player && gw.player.inputs) {
+            gw.player.inputs.rightMB = true;
+        }
+    }
+
+    function _onMouseUp(e) {
+        if (e.button !== 2) return;
+        _rightMBDown = false;
+    }
+
+    function _cleanupRightMB() {
+        if (_rightMBDown) return;
+        const gw = getGameWorld();
+        if (!gw || !gw.player || !gw.player.inputs) return;
+        if (gw.player.inputs.rightMB && performance.now() >= _rightMBForceUntil) {
+            gw.player.inputs.rightMB = false;
+        }
+    }
+
+    function _npcGetSys() {
+        const gw = getGameWorld();
+        if (!gw || !gw.systemsManager || !gw.systemsManager.activeSystems) return null;
+        const arr = gw.systemsManager.activeSystems;
+        for (let i = 0; i < arr.length; i++) {
+            const s = arr[i];
+            if (s && s.gameWorld === gw && s.blockDestruction &&
+                typeof s.placeBlockOnIntersect === 'function' &&
+                typeof s._handleProgressiveBlockBreaking === 'function' &&
+                'lastBlockPlacingTime' in s && 'lastBlockBreakingTime' in s) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    function _npcPatch(sys) {
+        if (_npcSys === sys && _npcPatched) return;
+        _npcUnpatch();
+        _npcSys = sys;
+
+        try {
+            Object.defineProperty(sys, 'blockPlacingIntervalMs', {
+                configurable: true,
+                get: function () {
+                    const now = performance.now();
+
+                    if (_pendingClick && now - _pendingClickTime > 500) {
+                        _pendingClick = false;
+                    }
+                    if (_pendingClick && !_placedSinceLastClick) return 0;
+
+                    if (_rightMBDown && _placedSinceLastClick) {
+                        return _cfg.placeIntervalMs != null ? _cfg.placeIntervalMs : 200;
+                    }
+                    return 999999;
+                }
+            });
+
+            if (!_origPlaceBlock) {
+                _origPlaceBlock = sys._placeBlock;
+                sys._placeBlock = function () {
+                    _placedSinceLastClick = true;
+                    _pendingClick = false;
+                    return _origPlaceBlock.apply(this, arguments);
+                };
+            }
+            _npcPatched = true;
+            console.log('[SlowTime] place hook installed');
+        } catch (e) {
+            console.warn('[SlowTime] npcPatch failed:', e);
+        }
+    }
+
+    function _npcUnpatch() {
+        try {
+            if (_npcSys && Object.prototype.hasOwnProperty.call(_npcSys, 'blockPlacingIntervalMs')) {
+                delete _npcSys.blockPlacingIntervalMs;
+            }
+        } catch (_) {}
+        try {
+            if (_origPlaceBlock && _npcSys) {
+                _npcSys._placeBlock = _origPlaceBlock;
+            }
+        } catch (_) {}
+        _origPlaceBlock = null;
+        _npcSys = null;
+        _npcPatched = false;
+    }
+
+    function _npcScan() {
+        if (!_cfg.noPlaceCooldown) {
+            if (_npcSys) _npcUnpatch();
+            return;
+        }
+        const sys = _npcGetSys();
+        if (sys && sys !== _npcSys) _npcPatch(sys);
+        else if (!sys && _npcSys) _npcUnpatch();
+    }
+
+    function _npcBreakGate() {
+        if (!_cfg.noPlaceCooldown || !_npcSys) return;
+        try { _npcSys.lastBlockBreakingTime = -Infinity; } catch (_) {}
+    }
+
+    /* ============================================================
+       Attack cooldown
+       ============================================================ */
+    function _atkGetSys() {
+        const gw = getGameWorld();
+        if (!gw || !gw.systemsManager || !gw.systemsManager.activeSystems) return null;
+        const arr = gw.systemsManager.activeSystems;
+        for (let i = 0; i < arr.length; i++) {
+            const s = arr[i];
+            if (s && 'attackTimeDelayMs' in s && 'lastAttackTimeMs' in s) return s;
+        }
+        return null;
+    }
+
+    function _atkPatch(sys) {
+        if (_atkSys === sys && _atkPatched) return;
+        _atkUnpatch();
+        _atkSys = sys;
+        try {
+            Object.defineProperty(sys, 'attackTimeDelayMs', {
+                configurable: true,
+                get: function () {
+                    return _cfg.attackIntervalMs != null ? _cfg.attackIntervalMs : 50;
+                }
+            });
+            _atkPatched = true;
+            console.log('[SlowTime] attack hook installed');
+        } catch (e) {}
+    }
+
+    function _atkUnpatch() {
+        try {
+            if (_atkSys && Object.prototype.hasOwnProperty.call(_atkSys, 'attackTimeDelayMs')) {
+                delete _atkSys.attackTimeDelayMs;
+            }
+        } catch (_) {}
+        _atkSys = null;
+        _atkPatched = false;
+    }
+
+    function _atkScan() {
+        if (!_cfg.noAttackCooldown) {
+            if (_atkSys) _atkUnpatch();
+            return;
+        }
+        const sys = _atkGetSys();
+        if (sys && sys !== _atkSys) _atkPatch(sys);
+        else if (!sys && _atkSys) _atkUnpatch();
+    }
+
+    function _atkResetTimer() {
+        if (!_cfg.noAttackCooldown || !_atkSys) return;
+        try { _atkSys.lastAttackTimeMs = -Infinity; } catch (_) {}
+    }
+
+    /* ============================================================
+       Arm hide
+       ============================================================ */
+    function _findArmSys() {
+        const gw = getGameWorld();
+        if (!gw || !gw.systemsManager || !gw.systemsManager.activeSystems) return null;
+        const arr = gw.systemsManager.activeSystems;
+        for (let i = 0; i < arr.length; i++) {
+            const s = arr[i];
+            if (s && s.arms && typeof s.rightArmDown !== 'undefined') return s;
+        }
+        return null;
+    }
+
+    function _armTick() {
+        if (!_cfg.hideArm) return;
+        if (!_armObj || !_armObj.parent) {
+            if (_armObj && !_armObj.parent) {
+                _armObj = null; _armOrigVisible = null; _armSys = null;
+            }
+            const sys = _findArmSys();
+            if (sys && sys.arms) {
+                _armSys = sys;
+                _armObj = sys.arms;
+                _armOrigVisible = _armObj.visible;
+            }
+        }
+        if (_armObj && _armObj.visible !== false) _armObj.visible = false;
+    }
+
+    function _restoreArm() {
+        if (_armObj && _armOrigVisible !== null) {
+            try { _armObj.visible = _armOrigVisible; } catch (_) {}
+        }
+        _armSys = null; _armObj = null; _armOrigVisible = null;
+    }
+
+    function _updateArmHook() {
+        if (_cfg.hideArm) {
+            if (!_armTickId) _armTickId = setInterval(_armTick, 30);
+            _armTick();
+        } else {
+            if (_armTickId) { clearInterval(_armTickId); _armTickId = 0; }
+            _restoreArm();
+        }
+    }
+
+    /* ============================================================
+       Feature toggle handlers
+       ============================================================ */
+    function _updatePlaceHook() {
+        if (_cfg.noPlaceCooldown) {
+            if (!_npcTimer) {
+                _npcTimer = setInterval(_npcScan, 1000);
+                _npcAggTimer = setInterval(_npcBreakGate, 16);
+                _npcScan();
+            }
+        } else {
+            if (_npcTimer) { clearInterval(_npcTimer); _npcTimer = 0; }
+            if (_npcAggTimer) { clearInterval(_npcAggTimer); _npcAggTimer = 0; }
+            _npcUnpatch();
+        }
+    }
+
+    function _updateAttackHook() {
+        if (_cfg.noAttackCooldown) {
+            if (!_atkTimer) {
+                _atkTimer = setInterval(_atkScan, 1000);
+                _atkAggTimer = setInterval(_atkResetTimer, 16);
+                _atkScan();
+            }
+        } else {
+            if (_atkTimer) { clearInterval(_atkTimer); _atkTimer = 0; }
+            if (_atkAggTimer) { clearInterval(_atkAggTimer); _atkAggTimer = 0; }
+            _atkUnpatch();
+        }
+    }
+
+    /* ============================================================
+       Keybind
+       ============================================================ */
+    function _onKeyDown(e) {
+        if (!Mods.on(MOD_ID)) return;
+        if (e.repeat) return;
+        if (isTextFocused()) return;
+        const key = _cfg.toggleKey || 'KeyG';
+        if (key === 'None' || !key) return;
+        if (e.code !== key) return;
+        e.preventDefault();
+        e.stopPropagation();
+        _toggleSlow();
+    }
+
+    /* ============================================================
+       Register mod
+       ============================================================ */
+    Mods.reg({
+        id: MOD_ID,
+        name: 'Slow Time',
+        category: 'Gameplay',
+        icon: 'svg:lightning',
+        description: 'Slow time + Minecraft-style placement + no CT + hide arm (v14)',
+        defaultEnabled: false,
+        settings: [
+            { id: 'toggleKey',           type: 'keybind', label: 'Slow toggle key',        default: 'KeyG' },
+            { id: 'slowFactor',          type: 'slider',  label: 'Slow speed (%)',         min: 5,  max: 80,  step: 1,  default: 15  },
+            { id: 'rewindStrength',      type: 'slider',  label: 'Rewind strength (%)',    min: 30, max: 100, step: 1,  default: 100 },
+            { id: 'playerRewind',        type: 'slider',  label: 'Player rewind (%)',      min: 0,  max: 100, step: 1,  default: 50  },
+            { id: 'verticalRewind',      type: 'dropdown', label: 'Vertical rewind',
+              options: [
+                { value: 'safe', label: 'Safe (jitter-free / fall slightly fast)' },
+                { value: 'full', label: 'Full (slow fall / may jitter)' },
+                { value: 'off',  label: 'Off (no vertical rewind)' }
+              ], default: 'safe' },
+            { id: 'showOverlay',         type: 'toggle',  label: 'SLOW overlay',           default: true },
+            { id: 'noPlaceCooldown',     type: 'toggle',  label: 'Disable place cooldown', default: false },
+            { id: 'placeIntervalMs',     type: 'slider',  label: 'Place interval (ms)',    min: 0,  max: 300, step: 10, default: 200 },
+            { id: 'noAttackCooldown',    type: 'toggle',  label: 'Disable attack cooldown',default: false },
+            { id: 'attackIntervalMs',    type: 'slider',  label: 'Attack interval (ms)',   min: 0,  max: 200, step: 10, default: 50  },
+            { id: 'hideArm',             type: 'toggle',  label: 'Hide arm',               default: false }
+        ],
+
+        init() {
+            _overlay = document.createElement('div');
+            _overlay.id = 'mf-slowtime-overlay';
+            _overlay.style.cssText =
+                'position:fixed;top:80px;left:50%;transform:translateX(-50%);' +
+                'z-index:2147483645;padding:8px 20px;border-radius:10px;' +
+                'background:rgba(0,0,0,0.75);color:#00ccff;' +
+                'font:bold 22px Arial,sans-serif;pointer-events:none;' +
+                'opacity:0;transition:opacity 0.25s ease;' +
+                'border:2px solid #00ccff;backdrop-filter:blur(4px);' +
+                'white-space:nowrap;';
+            _overlay.textContent = '\uD83D\uDC22 SLOW';
+            document.body.appendChild(_overlay);
+
+            window.addEventListener('keydown', _onKeyDown, true);
+        },
+
+        apply(enabled, store) {
+            _cfg = store || {};
+
+            /* ---- 初回有効化 ---- */
+            if (enabled && !_applied) {
+                _applied = true;
+
+                window.addEventListener('mousedown', _onMouseDown, true);
+                window.addEventListener('mouseup',   _onMouseUp,   true);
+
+                if (!_cleanupTimer) {
+                    _cleanupTimer = setInterval(_cleanupRightMB, 20);
+                }
+
+                _updatePlaceHook();
+                _updateAttackHook();
+                _updateArmHook();
+
+                _startSlow();       // 有効化時はスローON
+                _updateOverlay();
+                return;
+            }
+
+            /* ---- 無効化 ---- */
+            if (!enabled && _applied) {
+                _applied = false;
+
+                _stopSlow();
+
+                window.removeEventListener('mousedown', _onMouseDown, true);
+                window.removeEventListener('mouseup',   _onMouseUp,   true);
+
+                if (_cleanupTimer) { clearInterval(_cleanupTimer); _cleanupTimer = 0; }
+                if (_npcTimer)     { clearInterval(_npcTimer);     _npcTimer = 0; }
+                if (_npcAggTimer)  { clearInterval(_npcAggTimer);  _npcAggTimer = 0; }
+                if (_atkTimer)     { clearInterval(_atkTimer);     _atkTimer = 0; }
+                if (_atkAggTimer)  { clearInterval(_atkAggTimer);  _atkAggTimer = 0; }
+                if (_armTickId)    { clearInterval(_armTickId);    _armTickId = 0; }
+
+                _npcUnpatch();
+                _atkUnpatch();
+                _restoreArm();
+                _updateOverlay();
+                return;
+            }
+
+            /* ---- 設定変更 (有効なまま) ---- */
+            if (enabled && _applied) {
+                _updatePlaceHook();
+                _updateAttackHook();
+                _updateArmHook();
+                _updateOverlay();
+            }
+        },
+
+        destroy() {
+            window.removeEventListener('keydown', _onKeyDown, true);
+            window.removeEventListener('mousedown', _onMouseDown, true);
+            window.removeEventListener('mouseup',   _onMouseUp,   true);
+
+            _stopSlow();
+
+            if (_cleanupTimer) clearInterval(_cleanupTimer);
+            if (_npcTimer)     clearInterval(_npcTimer);
+            if (_npcAggTimer)  clearInterval(_npcAggTimer);
+            if (_atkTimer)     clearInterval(_atkTimer);
+            if (_atkAggTimer)  clearInterval(_atkAggTimer);
+            if (_armTickId)    clearInterval(_armTickId);
+
+            _npcUnpatch();
+            _atkUnpatch();
+            _restoreArm();
+
+            if (_overlay) { _overlay.remove(); _overlay = null; }
+
+            _cleanupTimer = 0;
+            _npcTimer = 0;
+            _npcAggTimer = 0;
+            _atkTimer = 0;
+            _atkAggTimer = 0;
+            _armTickId = 0;
+            _applied = false;
+        }
+    });
+
+    console.log('[SlowTime v14] Plugin registered — press G to toggle slow');
+})();
