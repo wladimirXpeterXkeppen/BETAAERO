@@ -1,0 +1,463 @@
+/* AeroClient Plugin: Hitbox 3D
+ * Install ID: hitbox3d-plugin
+ */
+(function() {
+  const Config = AeroClient.Config;
+  const Mods = AeroClient.Mods;
+  const Game = AeroClient.Game;
+  const MOD_ID = 'hitbox3d-plugin';
+  const DEFAULTS = {
+    showSelf: false, showPlayers: true, showMobs: true, hideSpectators: true, onlyTarget: false,
+    lineWidthPx: 2, referenceDistance: 5, opacity: 0.95,
+    colorSelf: '#ffcc00', colorNormal: '#ffffff', colorAiming: '#ffcc00', colorReach: '#ff2222',
+    reachDistance: 3.0, debugLog: false
+  };
+
+  const unwrap = (o) => { let c=o; for(let i=0;i<10;i++){const r=c&&(c.__v_raw||c._rawValue); if(!r||r===c)break; c=r;} return c; };
+  const toInt = (hex) => { if (typeof hex!=='string') return 0xffffff; return parseInt(hex.replace('#',''),16)||0xffffff; };
+  const rndId = () => Math.random().toString(36).slice(2);
+
+  function extractClasses(root) {
+    let BG, BA, Mesh, Mat, Scene;
+    const q = [root];
+    while (q.length) {
+      let r; try { r = unwrap(q.shift()); } catch(_) { continue; }
+      if (!r) continue;
+      if (r.isMesh && !Mesh) Mesh = r.constructor;
+      if (r.isScene && !Scene) Scene = r.constructor;
+      try {
+        const g = r.geometry;
+        if (g && g.constructor) {
+          const t = new (g.constructor)();
+          if (t.isBufferGeometry && !t.isInstancedBufferGeometry) BG = g.constructor;
+          try { t.dispose?.(); } catch(_) {}
+          if (g.attributes) for (const k in g.attributes) {
+            if (g.attributes[k]?.constructor) { BA = g.attributes[k].constructor; break; }
+          }
+        }
+      } catch(_) {}
+      try {
+        const m = Array.isArray(r.material) ? r.material[0] : r.material;
+        if (m?.type === 'MeshBasicMaterial') Mat = m.constructor;
+      } catch(_) {}
+      try { r.children?.forEach?.(c => q.push(c)); } catch(_) {}
+    }
+    return { BG, BA, Mesh, Mat, Scene };
+  }
+
+  function makeEdgesGeometry(cls) {
+    const geo = new cls.BG();
+    const positions = new Float32Array(12 * 8 * 3);
+    const indices = new Uint16Array(12 * 36);
+    let i = 0;
+    for (let b = 0; b < 12; b++) {
+      const base = b * 8;
+      for (const v of [0,1,2, 0,2,3, 4,5,6, 4,6,7, 0,1,5, 0,5,4, 2,3,7, 2,7,6, 0,3,7, 0,7,4, 1,2,6, 1,6,5]) indices[i++] = base + v;
+    }
+    geo.setAttribute('position', new cls.BA(positions, 3));
+    geo.setIndex(new cls.BA(indices, 1));
+    try { geo.computeBoundingSphere?.(); } catch(_) {}
+    return geo;
+  }
+
+  function updateEdgesGeometry(geo, pos, hb, yOffset, worldThickness) {
+    const arr = geo.attributes.position.array;
+    const minX = pos.x - hb.w/2, maxX = pos.x + hb.w/2;
+    const minY = pos.y + yOffset,      maxY = pos.y + yOffset + hb.h;
+    const minZ = pos.z - hb.d/2, maxZ = pos.z + hb.d/2;
+    const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, cz = (minZ + maxZ) * 0.5;
+    const halfW = (maxX - minX) * 0.5, halfH = (maxY - minY) * 0.5, halfD = (maxZ - minZ) * 0.5;
+    const t = Math.max(0.0005, worldThickness);
+    let off = 0;
+    const writeBox = (bx, by, bz, sx, sy, sz) => {
+      for (const [dx, dy, dz] of [
+        [-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],
+        [-1,-1, 1],[1,-1, 1],[1,1, 1],[-1,1, 1]
+      ]) {
+        arr[off++] = bx + dx * sx;
+        arr[off++] = by + dy * sy;
+        arr[off++] = bz + dz * sz;
+      }
+    };
+    for (const [y, z] of [[maxY, maxZ],[maxY, minZ],[minY, maxZ],[minY, minZ]]) writeBox(cx, y, z, halfW + t, t, t);
+    for (const [x, z] of [[maxX, maxZ],[minX, maxZ],[maxX, minZ],[minX, minZ]]) writeBox(x, cy, z, t, halfH + t, t);
+    for (const [x, y] of [[maxX, maxY],[minX, maxY],[maxX, minY],[minX, minY]]) writeBox(x, y, cz, t, t, halfD + t);
+    geo.attributes.position.needsUpdate = true;
+    try { geo.computeBoundingSphere?.(); } catch(_) {}
+  }
+
+  function readPos(p) {
+    if (!p) return null;
+    try { const lp = p.physicsPosComp?.lerpPosTo; if (lp && typeof lp.x==='number' && isFinite(lp.x)) return {x:+lp.x,y:+lp.y,z:+lp.z}; } catch(_) {}
+    try { const pos = p.threeObject?.position; if (pos && typeof pos.x==='number' && isFinite(pos.x)) return {x:+pos.x,y:+pos.y,z:+pos.z}; } catch(_) {}
+    try { const pos = p.model?.position || p._model?.position || p.position; if (pos && typeof pos.x==='number' && isFinite(pos.x)) return {x:+pos.x,y:+pos.y,z:+pos.z}; } catch(_) {}
+    return null;
+  }
+  function readHitbox(p) {
+    try {
+      const hb = p.mobRawData?.hitboxData;
+      if (hb && typeof hb.width==='number') {
+        let yOff = 0;
+        try { const g = hb.getHitbox?.(); if (g) yOff = g.hitboxMinYOffset || 0; } catch(_) {}
+        return { w: hb.width, h: hb.height || 1.8, d: hb.depth || hb.width, yOff };
+      }
+    } catch(_) {}
+    return { w: 0.6, h: 1.8, d: 0.6, yOff: 0 };
+  }
+  const sVal = (v) => { try { return v==null?'':String(typeof v==='object'?(v.name||v.id||v.type||''):v).toLowerCase(); } catch(_) { return ''; } };
+
+  function isSpectator(p) {
+    if (!p) return true;
+    const chk = (fn) => { try { return fn(); } catch(_) { return false; } };
+    if (chk(() => p.isAlive === false)) return true;
+    if (chk(() => p.alive === false)) return true;
+    if (chk(() => p.dead === true || p.isDead === true)) return true;
+    if (chk(() => p.isSpectator === true)) return true;
+    if (chk(() => p.spectating === true || p.isSpectating === true)) return true;
+    if (chk(() => typeof p.health === 'number' && p.health <= 0)) return true;
+    if (chk(() => typeof p.hp === 'number' && p.hp <= 0)) return true;
+    const gm = chk(() => sVal(p.gameMode)) || '';
+    if (gm.includes('spectat') || gm === 'dead') return true;
+    const role = chk(() => sVal(p.role)) || '';
+    if (role.includes('spectat')) return true;
+    return false;
+  }
+
+  function rayAABB(ox,oy,oz,dx,dy,dz,minX,minY,minZ,maxX,maxY,maxZ,far) {
+    let tmin=0, tmax=far;
+    for (const [o,d,mn,mx] of [[ox,dx,minX,maxX],[oy,dy,minY,maxY],[oz,dz,minZ,maxZ]]) {
+      if (Math.abs(d)<1e-9) { if (o<mn || o>mx) return -1; }
+      else {
+        let t1=(mn-o)/d, t2=(mx-o)/d;
+        if (t1>t2) { const t=t1; t1=t2; t2=t; }
+        if (t1>tmin) tmin=t1;
+        if (t2<tmax) tmax=t2;
+        if (tmin>tmax) return -1;
+      }
+    }
+    return tmax<0?-1:tmin;
+  }
+
+  Mods.reg({
+    id: MOD_ID,
+    name: 'Hitbox 3D',
+    category: 'Gameplay',
+    icon: 'svg:boundingBox',
+    description: '3D hitboxes (normal=white / aimed=yellow / in-reach=red)',
+    defaultEnabled: false,
+    settings: [
+      { id: 'showSelf',       type: 'toggle', label: 'Show self',                     default: false },
+      { id: 'showPlayers',    type: 'toggle', label: 'Show players',                  default: true },
+      { id: 'showMobs',       type: 'toggle', label: 'Show mobs',                     default: true },
+      { id: 'hideSpectators', type: 'toggle', label: 'Hide spectators / dead',        default: true },
+      { id: 'onlyTarget',     type: 'toggle', label: 'Only show aimed target',        default: false },
+      { id: 'lineWidthPx',       type: 'slider', label: 'Line width (px at ref. distance)', min: 1, max: 8, step: 1, default: 2 },
+      { id: 'referenceDistance', type: 'slider', label: '  Reference distance (m)',   min: 1, max: 30, step: 1, default: 5 },
+      { id: 'opacity',        type: 'slider', label: 'Opacity',                       min: 0.2, max: 1, step: 0.05, default: 0.95 },
+      { id: 'colorSelf',      type: 'color',  label: 'Self color',                    default: '#ffcc00' },
+      { id: 'colorNormal',    type: 'color',  label: 'Normal color',                  default: '#ffffff' },
+      { id: 'colorAiming',    type: 'color',  label: 'Aiming color (out of reach)',   default: '#ffcc00' },
+      { id: 'colorReach',     type: 'color',  label: 'In-reach color',                default: '#ff2222' },
+      { id: 'reachDistance',  type: 'slider', label: 'Reach distance (m)',            min: 1, max: 8, step: 0.1, default: 3.0 },
+      { id: 'debugLog',       type: 'toggle', label: 'Debug log',                     default: false }
+    ],
+
+    init() {
+      const st = this;
+      Object.assign(st, {
+        _ready: false, _renderer: null, _origRender: null, _hookedFn: null,
+        _injecting: false, _classes: null, _overlay: null,
+        _meshes: new Map(), _gameScene: null, _warned: false,
+        _matCache: new Map(), _lastLogTime: 0, _polling: false, _pollRaf: 0,
+        _renderCount: 0, _syncCount: 0
+      });
+
+      st._getCfg = () => {
+        try { const c = Config.get('mods.' + MOD_ID, null); if (c && typeof c === 'object') return c; } catch(_) {}
+        const fb = {};
+        for (const k in DEFAULTS) {
+          try { fb[k] = Mods.gs(MOD_ID, k, DEFAULTS[k]); } catch(_) { fb[k] = DEFAULTS[k]; }
+        }
+        return fb;
+      };
+      st._log = (...a) => { try { if (st._getCfg().debugLog) console.log('[Hitbox3D]', ...a); } catch(_) {} };
+
+      st._getMat = (colorInt, baseOp, alphaFactor) => {
+        const alpha = Math.max(0.05, Math.min(1, alphaFactor));
+        const bucket = Math.round(alpha * 20) / 20;
+        const key = colorInt + '_' + bucket.toFixed(2) + '_' + baseOp.toFixed(2);
+        let m = st._matCache.get(key);
+        if (m) return m;
+        m = new st._classes.Mat({
+          color: colorInt,
+          depthTest: true, depthWrite: false,
+          transparent: true, opacity: bucket * baseOp,
+          side: 2, fog: false
+        });
+        st._matCache.set(key, m);
+        return m;
+      };
+      st._clearMatCache = () => { st._matCache.forEach(m => { try { m.dispose?.(); } catch(_) {} }); st._matCache.clear(); };
+
+      st._tryInit = () => {
+        try {
+          const gw = Game.world();
+          if (!gw?.threeScene) return false;
+          const r = unwrap(gw.threeScene.renderer);
+          const s = unwrap(gw.threeScene.scene);
+          if (!r || !s || typeof r.render !== 'function') return false;
+          if (st._renderer && st._renderer !== r) {
+            if (st._renderer.render === st._hookedFn) { try { st._renderer.render = st._origRender; } catch(_) {} }
+            st._origRender = null; st._hookedFn = null;
+          }
+          if (!st._classes) {
+            st._classes = extractClasses(s);
+            if (!st._classes.BG || !st._classes.BA || !st._classes.Mesh || !st._classes.Mat || !st._classes.Scene) {
+              st._classes = null; return false;
+            }
+            st._overlay = new st._classes.Scene();
+          }
+          st._renderer = r; st._gameScene = s;
+          if (!st._hookedFn) {
+            const rendererRef = r;
+            st._origRender = r.render.bind(r);
+            st._hookedFn = function(scene, camera, ...rest) {
+              const rawScene = unwrap(scene);
+              const ret = st._origRender(scene, camera, ...rest);
+              const gw2 = Game.world();
+              const curScene = gw2?.threeScene ? unwrap(gw2.threeScene.scene) : null;
+              if (curScene && rawScene === curScene) st._gameScene = curScene;
+              if (rawScene === st._gameScene && !st._injecting && Mods.on(MOD_ID)) {
+                try { st._sync(camera, rendererRef); }
+                catch(e) { if (!st._warned) { console.warn('[Hitbox3D] sync error:', e); st._warned = true; } }
+                const gl = rendererRef.getContext();
+                const pa = rendererRef.autoClear, pd = rendererRef.autoClearDepth;
+                rendererRef.autoClear = false; rendererRef.autoClearDepth = false;
+                const pt = gl.isEnabled(gl.DEPTH_TEST);
+                const pm = gl.getParameter(gl.DEPTH_WRITEMASK);
+                gl.enable(gl.DEPTH_TEST); gl.depthMask(false);
+                st._injecting = true;
+                try { st._origRender(st._overlay, unwrap(camera)); st._renderCount++; }
+                finally {
+                  st._injecting = false;
+                  if (!pt) gl.disable(gl.DEPTH_TEST);
+                  gl.depthMask(pm);
+                  rendererRef.autoClear = pa; rendererRef.autoClearDepth = pd;
+                }
+              }
+              return ret;
+            };
+            r.render = st._hookedFn;
+          }
+          st._ready = true;
+          return true;
+        } catch(e) { console.warn('[Hitbox3D] _tryInit error:', e); return false; }
+      };
+
+      st._startPoll = () => {
+        if (st._polling) return;
+        st._polling = true;
+        const poll = () => {
+          st._pollRaf = requestAnimationFrame(poll);
+          if (!Mods.on(MOD_ID)) { st._ready = false; return; }
+          try {
+            const gw = Game.world();
+            const r = gw?.threeScene?.renderer ? unwrap(gw.threeScene.renderer) : null;
+            if (!r) { st._ready = false; return; }
+            if (r !== st._renderer) { st._ready = false; st._tryInit(); return; }
+            if (st._hookedFn && r.render !== st._hookedFn) {
+              st._origRender = r.render.bind(r);
+              r.render = st._hookedFn;
+            } else if (!st._ready) st._tryInit();
+          } catch(_) {}
+        };
+        st._pollRaf = requestAnimationFrame(poll);
+      };
+
+      st._sync = (camera, rendererRef) => {
+        if (!st._classes || !st._overlay) return;
+        st._syncCount++;
+        const s = st._getCfg();
+        const showSelf = !!s.showSelf;
+        const showPlayers = s.showPlayers !== false;
+        const showMobs = s.showMobs !== false;
+        const hideSpec = s.hideSpectators !== false;
+        const onlyTarget = !!s.onlyTarget;
+        const lineWidthPx = s.lineWidthPx ?? 2;
+        const refDistance = s.referenceDistance ?? 5;
+        const baseOp = s.opacity ?? 0.95;
+        const reachDistance = s.reachDistance ?? 3.0;
+
+        const gw = Game.world(); if (!gw) return;
+        const cam = unwrap(camera || gw.threeScene?.camera);
+        if (!cam?.position || !cam.matrixWorld) return;
+        if (cam.updateMatrixWorld) cam.updateMatrixWorld();
+        const camPos = cam.position;
+
+        let fovTanHalf = 0.5;
+        try {
+          if (cam.fov && isFinite(cam.fov) && cam.fov > 0 && cam.fov < 180) fovTanHalf = Math.tan((cam.fov * Math.PI / 180) / 2);
+          else if (cam.projectionMatrix?.elements) { const p5 = cam.projectionMatrix.elements[5]; if (isFinite(p5) && p5 > 0) fovTanHalf = 1 / p5; }
+        } catch(_) {}
+        const viewportH = (rendererRef.domElement?.clientHeight) || innerHeight || 1080;
+        const dir = cam.getWorldDirection(new camPos.constructor(0,0,0));
+        const worldThickness = (lineWidthPx * refDistance * fovTanHalf) / viewportH;
+
+        const ents = [];
+        const me = unwrap(gw.player);
+        const localSid = me?.sessionId;
+        const seen = new Set();
+        let rawPlayerCount = 0;
+        let excludedSpec = 0;
+
+        if (showSelf && me) {
+          try {
+            const pos = readPos(me);
+            if (pos && !isSpectator(me)) ents.push({ id:'p:self', kind:'self', pos, hb: readHitbox(me) });
+          } catch(_) {}
+        }
+        if (showPlayers) {
+          const addPlayer = (raw, mapKey) => {
+            try {
+              const p = unwrap(raw); if (!p) return;
+              if (seen.has(p)) return;
+              seen.add(p);
+              if (localSid && p.sessionId === localSid) return;
+              if (hideSpec && isSpectator(p)) { excludedSpec++; return; }
+              const pos = readPos(p); if (!pos) return;
+              const rawId = p.sessionId ?? mapKey ?? p.name;
+              const id = rawId != null ? ('p:' + String(rawId)) : ('p:' + rndId());
+              ents.push({ id, kind:'player', pos, hb: readHitbox(p) });
+            } catch(_) {}
+          };
+          try {
+            const ps = unwrap(gw.server?.players);
+            if (ps instanceof Map) { rawPlayerCount = ps.size; for (const [k, raw] of ps) addPlayer(raw, k); }
+            else if (Array.isArray(ps)) { rawPlayerCount = ps.length; for (const raw of ps) addPlayer(raw, null); }
+            else if (ps && typeof ps === 'object') { const ks = Object.keys(ps); rawPlayerCount = ks.length; for (const k of ks) addPlayer(ps[k], k); }
+          } catch(_) {}
+          try {
+            const sm = unwrap(gw.systemsManager);
+            if (sm?.activeSystems) for (const sys of sm.activeSystems) {
+              if (sys?.allPlayers?.forEach) sys.allPlayers.forEach(raw => addPlayer(raw, null));
+            }
+          } catch(_) {}
+        }
+        if (showMobs) {
+          try {
+            const sm = unwrap(gw.systemsManager);
+            if (sm?.activeSystems) for (const sys of sm.activeSystems) {
+              if (sys?.allMobs?.forEach) sys.allMobs.forEach(raw => {
+                try {
+                  const m = unwrap(raw); if (!m || m.isDying) return;
+                  if (seen.has(m)) return; seen.add(m);
+                  if (hideSpec && isSpectator(m)) return;
+                  const pos = readPos(m); if (!pos) return;
+                  const rawId = m.id ?? m.uuid;
+                  const id = rawId != null ? ('m:' + String(rawId)) : ('m:' + rndId());
+                  ents.push({ id, kind:'mob', pos, hb: readHitbox(m) });
+                } catch(_) {}
+              });
+            }
+          } catch(_) {}
+        }
+
+        let target = null, bestT = Infinity;
+        for (const e of ents) {
+          if (e.kind === 'self') continue;
+          const hb = e.hb;
+          const t = rayAABB(camPos.x, camPos.y, camPos.z, dir.x, dir.y, dir.z,
+            e.pos.x - hb.w/2, e.pos.y + hb.yOff, e.pos.z - hb.d/2,
+            e.pos.x + hb.w/2, e.pos.y + hb.yOff + hb.h, e.pos.z + hb.d/2, Infinity);
+          if (t >= 0 && t < bestT) { bestT = t; target = e; }
+        }
+        const inReach = !!(target && bestT <= reachDistance);
+
+        const colorSelf   = toInt(s.colorSelf   || '#ffcc00');
+        const colorNormal = toInt(s.colorNormal || '#ffffff');
+        const colorAiming = toInt(s.colorAiming || '#ffcc00');
+        const colorReach  = toInt(s.colorReach  || '#ff2222');
+
+        const alive = new Set();
+        for (const e of ents) {
+          if (onlyTarget && e !== target && e.kind !== 'self') continue;
+          const ecx = e.pos.x, ecy = e.pos.y + e.hb.yOff + e.hb.h * 0.5, ecz = e.pos.z;
+          const ed = Math.sqrt((ecx-camPos.x)**2 + (ecy-camPos.y)**2 + (ecz-camPos.z)**2);
+          if (ed < 1e-3) continue;
+          alive.add(e.id);
+          let entry = st._meshes.get(e.id);
+          if (!entry) {
+            try {
+              const geo = makeEdgesGeometry(st._classes);
+              const mesh = new st._classes.Mesh(geo, st._getMat(colorNormal, baseOp, 1));
+              mesh.frustumCulled = false;
+              st._overlay.add(mesh);
+              entry = { mesh, geo };
+              st._meshes.set(e.id, entry);
+            } catch(err) { continue; }
+          }
+          try { updateEdgesGeometry(entry.geo, e.pos, e.hb, e.hb.yOff, worldThickness); }
+          catch(_) { continue; }
+          const isSelf = e.kind === 'self';
+          const isTarget = e === target;
+          const color = isSelf                ? colorSelf
+                      : (isTarget && inReach) ? colorReach
+                      : isTarget              ? colorAiming
+                      : colorNormal;
+          try { entry.mesh.material = st._getMat(color, baseOp, 1); } catch(_) {}
+        }
+        for (const [id, entry] of st._meshes) {
+          if (!alive.has(id)) {
+            try { st._overlay.remove(entry.mesh); } catch(_) {}
+            try { entry.geo?.dispose?.(); } catch(_) {}
+            st._meshes.delete(id);
+          }
+        }
+
+        const now = performance.now();
+        if (now - st._lastLogTime > 2000) {
+          st._lastLogTime = now;
+          st._log(
+            `sync=${st._syncCount} render=${st._renderCount}`,
+            `players=${rawPlayerCount} entities=${ents.length} shown=${alive.size} meshes=${st._meshes.size}`,
+            `hideSpectators=${hideSpec ? 'ON' : 'OFF'} excluded=${excludedSpec}`,
+            `aim=${target ? 'Y(' + bestT.toFixed(2) + 'm)' : 'N'} reach=${reachDistance}m in=${inReach ? 'Y' : 'N'}`
+          );
+        }
+      };
+
+      st._startPoll();
+      st._tryInit();
+      console.log('%c[Hitbox 3D] init', 'color:#93c5fd;font-weight:bold');
+    },
+
+    apply(enabled) {
+      const st = this;
+      if (!enabled) {
+        if (st._overlay) st._meshes.forEach(e => {
+          try { st._overlay.remove(e.mesh); } catch(_) {}
+          try { e.geo?.dispose?.(); } catch(_) {}
+        });
+        st._meshes.clear();
+        st._clearMatCache?.();
+        return;
+      }
+      if (!st._ready) st._tryInit();
+    },
+
+    destroy() {
+      const st = this;
+      if (st._pollRaf) { cancelAnimationFrame(st._pollRaf); st._pollRaf = 0; st._polling = false; }
+      if (st._renderer && st._hookedFn && st._renderer.render === st._hookedFn) {
+        try { st._renderer.render = st._origRender; } catch(_) {}
+      }
+      if (st._overlay) st._meshes.forEach(e => {
+        try { st._overlay.remove(e.mesh); } catch(_) {}
+        try { e.geo?.dispose?.(); } catch(_) {}
+      });
+      st._meshes.clear();
+      st._clearMatCache?.();
+      Object.assign(st, { _ready: false, _renderer: null, _origRender: null, _hookedFn: null, _classes: null, _overlay: null, _gameScene: null });
+    }
+  });
+})();
