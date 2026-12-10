@@ -1,0 +1,1518 @@
+(function () {
+  'use strict';
+
+  const API = window.AeroClient;
+  if (!API || !API.Mods || !API.Game) {
+    console.error('[Minimap] AeroClient API not found.');
+    return;
+  }
+
+  const MOD_ID = 'minimap';
+
+  try {
+    const oldMod = API.Mods.get && API.Mods.get(MOD_ID);
+    if (oldMod && API.Mods.unreg) API.Mods.unreg(MOD_ID);
+  } catch (_) {}
+
+  /* ===== Utils ===== */
+  const unwrap = (o) => {
+    let c = o;
+    for (let i = 0; i < 10; i++) {
+      const r = c && (c.__v_raw || c._rawValue);
+      if (!r || r === c) break;
+      c = r;
+    }
+    return c;
+  };
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
+
+  function abbrev(name, maxLen) {
+    if (!name) return '';
+    if (name.length <= maxLen) return name;
+    return name.slice(0, maxLen - 1) + '…';
+  }
+
+  function hslToHex(h, s, l) {
+    s /= 100; l /= 100;
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = l - c / 2;
+    let r, g, b;
+    if (h < 60) { r = c; g = x; b = 0; }
+    else if (h < 120) { r = x; g = c; b = 0; }
+    else if (h < 180) { r = 0; g = c; b = x; }
+    else if (h < 240) { r = 0; g = x; b = c; }
+    else if (h < 300) { r = x; g = 0; b = c; }
+    else { r = c; g = 0; b = x; }
+    const hx = (v) => {
+      const n = Math.round((v + m) * 255);
+      return (n < 16 ? '0' : '') + Math.max(0, Math.min(255, n)).toString(16);
+    };
+    return '#' + hx(r) + hx(g) + hx(b);
+  }
+
+  /* ===== Color Map ===== */
+  let BLOCK_COLOR_MAP = null;
+  let _colorsLoaded = false;
+
+  const MANUAL_COLOR_FIX = {
+    'Glass 1': [160, 216, 240], 'Glass 2': [160, 216, 240],
+    'Cross Glass': [160, 216, 240], 'Tiny Glass 2': [180, 220, 240],
+    'Water': [33, 183, 255], 'Lava': [232, 74, 12],
+    'Ice': [144, 213, 252], 'Blue Ice': [100, 170, 230],
+    'Packed Ice': [140, 200, 235], 'Snow': [240, 250, 252],
+    'Oak Door': [220, 143, 89], 'Birch Door': [212, 190, 142],
+    'Pine Door': [211, 172, 87], 'Spruce Door': [172, 97, 29],
+    'Oak Trapdoor': [201, 136, 94], 'Spruce Trapdoor': [164, 81, 24],
+    'Birch Trapdoor': [185, 105, 62], 'Small Cactus': [90, 160, 60],
+    'Oak Fence': [221, 145, 90], 'Birch Fence': [209, 187, 138],
+    'Spruce Fence': [172, 93, 28], 'Oak Sign': [218, 140, 85]
+  };
+
+  function loadAndNormalizeColors() {
+    if (_colorsLoaded) return;
+    try {
+      const rawJson = localStorage.getItem('__mf_block_colors');
+      if (!rawJson) { _colorsLoaded = true; return; }
+      const raw = JSON.parse(rawJson);
+      if (!raw || !Object.keys(raw).length) { _colorsLoaded = true; return; }
+      const gw = API.Game.world();
+      const cm = gw?.chunkManager ? unwrap(gw.chunkManager) : null;
+      const blocks = cm?.blocks ? unwrap(cm.blocks) : null;
+      if (!blocks) { setTimeout(loadAndNormalizeColors, 2000); return; }
+      const byName = {};
+      for (const bid in raw) {
+        const bd = unwrap(blocks[bid]);
+        const name = bd?.name || ('id_' + bid);
+        if (!byName[name]) byName[name] = [];
+        byName[name].push({ bid, rgb: raw[bid] });
+      }
+      const normalized = {};
+      for (const name in byName) {
+        const list = byName[name];
+        const counts = new Map();
+        for (const { rgb } of list) {
+          const k = rgb.join(',');
+          counts.set(k, (counts.get(k) || 0) + 1);
+        }
+        let bestKey = null, bestN = 0;
+        for (const [k, n] of counts) if (n > bestN) { bestN = n; bestKey = k; }
+        const rep = bestKey.split(',').map(Number);
+        for (const { bid } of list) normalized[bid] = rep;
+      }
+      for (const name in MANUAL_COLOR_FIX) {
+        if (byName[name]) {
+          for (const { bid } of byName[name]) normalized[bid] = MANUAL_COLOR_FIX[name];
+        }
+      }
+      BLOCK_COLOR_MAP = normalized;
+      _colorsLoaded = true;
+      console.log('%c[Minimap] 色マップ: ' + Object.keys(normalized).length + ' ブロック',
+        'color:#22c55e;font-weight:bold;');
+    } catch (e) {
+      console.warn('[Minimap] 色マップ読込失敗:', e);
+      _colorsLoaded = true;
+    }
+  }
+
+  /* ===== Block classify/color ===== */
+  function classifyBlock(bd) {
+    if (!bd) return 'air';
+    const n = (bd.name || '').toLowerCase();
+    const s = bd.style;
+    if (/water|lava/.test(n) || s === 12) return 'liquid';
+    if (/^air$/i.test(n)) return 'air';
+    if (s === 14) return 'air';
+    if (/barrier|light_block|private/i.test(n)) return 'air';
+    return 'opaque';
+  }
+
+  function blockColor(bd, bid) {
+    if (!bd) return null;
+    if (BLOCK_COLOR_MAP && bid != null) {
+      const c = BLOCK_COLOR_MAP[bid];
+      if (c) return `rgb(${c[0]},${c[1]},${c[2]})`;
+    }
+    const n = (bd.name || '').toLowerCase();
+    const s = bd.style;
+    if (/lava/.test(n)) return '#e84a0c';
+    if (/water/.test(n) || s === 12) return '#21b7ff';
+    if (/blue_ice/.test(n)) return '#64aae6';
+    if (/packed_ice/.test(n)) return '#8cc8eb';
+    if (/ice/.test(n)) return '#90d5fc';
+    if (/snow/.test(n)) return '#f0fafc';
+    if (/foliage|leaf|leaves|needle/.test(n)) return '#3a8a1a';
+    if (/grass|moss/.test(n)) return '#61c723';
+    if (/clay/.test(n)) return '#a23e32';
+    if (/dirt|mud|silt/.test(n)) return '#aa5721';
+    if (/gravel/.test(n)) return '#898686';
+    if (/sand/.test(n)) return '#fbbe66';
+    if (/log|bark/.test(n)) return '#944c2a';
+    if (/plank|wood/.test(n)) return '#9b7653';
+    if (/(^|_)stone($|_)/.test(n)) return '#8497a3';
+    if (/cobble/.test(n)) return '#889ba8';
+    if (/granite/.test(n)) return '#db7679';
+    if (/obsidian/.test(n)) return '#2a2a3a';
+    if (/quartz/.test(n)) return '#c9d1dc';
+    if (/brick/.test(n)) return '#7f909d';
+    if (/coal/.test(n)) return '#3b3f44';
+    if (/iron_ore|iron ore/.test(n)) return '#bac4ca';
+    if (/diamond/.test(n)) return '#60e2e7';
+    if (/gold/.test(n)) return '#fbb453';
+    if (/copper/.test(n)) return '#b27a54';
+    if (/glass/.test(n) || s === 11) return '#a0d8f0';
+    if (/white.*wool/.test(n)) return '#ecefef';
+    if (/black.*wool/.test(n)) return '#1a1a1a';
+    if (/red.*wool/.test(n)) return '#e22020';
+    if (/blue.*wool/.test(n)) return '#469af1';
+    if (/green.*wool/.test(n)) return '#27ae60';
+    if (/yellow.*wool/.test(n)) return '#f1c40f';
+    if (/wool/.test(n)) return '#dddddd';
+    if (/lamp|lantern|glowstone|torch/.test(n)) return '#ffe066';
+    if (/tnt/.test(n)) return '#c0392b';
+    if (/portal/.test(n)) return '#a040d0';
+    let h = 0;
+    for (let i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) >>> 0;
+    return hslToHex(h % 360, 30, 45);
+  }
+
+  /* ===== Mod ===== */
+  const mod = API.Mods.reg({
+    id: MOD_ID,
+    name: 'Minimap',
+    category: 'HUD',
+    icon: 'svg:compass',
+    description: 'Xaero-style minimap with dynamic Y scan and 3D overlay waypoints',
+    defaultEnabled: false,
+
+    settings: [
+      { id: 'size', type: 'slider', label: 'Size (px)', min: 96, max: 256, step: 16, default: 144 },
+      { id: 'radius', type: 'slider', label: 'View Radius (blocks)', min: 16, max: 64, step: 8, default: 32 },
+      { id: 'sampleScale', type: 'slider', label: 'Sample Resolution (%)', min: 25, max: 100, step: 5, default: 50 },
+      // ★ プレイヤー基準のY範囲
+      { id: 'scanUp', type: 'slider', label: 'Scan Up (+Y from player)', min: 16, max: 128, step: 8, default: 48 },
+      { id: 'scanDown', type: 'slider', label: 'Scan Down (-Y from player)', min: 32, max: 192, step: 8, default: 96 },
+      { id: 'updateSpeed', type: 'slider', label: 'Rows/Frame (Normal)', min: 1, max: 8, step: 1, default: 3 },
+      { id: 'fastRefreshSpeed', type: 'slider', label: 'Rows/Frame (Fast)', min: 4, max: 24, step: 2, default: 10 },
+      { id: 'refreshDist', type: 'slider', label: 'XZ Refresh (blocks)', min: 8, max: 32, step: 2, default: 16 },
+      { id: 'rotateWithCamera', type: 'toggle', label: 'Rotate with Camera', default: false },
+      { id: 'yawSmoothing', type: 'slider', label: 'Yaw Smoothing', min: 0.1, max: 1, step: 0.05, default: 0.45 },
+      { id: 'showPlayers', type: 'toggle', label: 'Show Players', default: true },
+      { id: 'showSelf', type: 'toggle', label: 'Show Self Arrow', default: true },
+      { id: 'showTrail', type: 'toggle', label: 'Show Trail', default: true },
+      { id: 'trailLength', type: 'slider', label: 'Trail Length', min: 10, max: 100, step: 5, default: 50 },
+      { id: 'showCompass', type: 'toggle', label: 'Show Compass Ring', default: true },
+      { id: 'showDebug', type: 'toggle', label: 'Show Debug', default: false },
+      { id: 'skyColorMode', type: 'dropdown', label: 'Empty Area', options: [
+        { value: 'sky', label: 'Sky Color' },
+        { value: 'fog', label: 'Fog Color' },
+        { value: 'custom', label: 'Custom' }
+      ], default: 'sky' },
+      { id: 'customSkyColor', type: 'color', label: '  Custom Color', default: '#87CEEB' },
+      // Waypoint
+      { id: 'waypointsEnabled', type: 'toggle', label: 'Show Waypoints', default: true },
+      { id: 'waypointKey', type: 'keybind', label: 'Add Waypoint Key', default: 'KeyU' },
+      { id: 'waypointManagerKey', type: 'keybind', label: 'Manage Waypoints Key', default: 'KeyJ' },
+      { id: 'waypointsJson', type: 'text', label: 'Waypoints (JSON)', default: '[]' },
+      { id: 'waypointDefaultColor', type: 'color', label: 'Default Color', default: '#7b2fe6' },
+      { id: 'showWaypointNames', type: 'toggle', label: 'Show Names', default: true },
+      { id: 'showWaypointDistance', type: 'toggle', label: 'Show Distance', default: true },
+      { id: 'waypointDistanceFade', type: 'toggle', label: 'Fade With Distance', default: false },
+      { id: 'showWorldWaypoints', type: 'toggle', label: 'Show 3D Waypoints', default: true },
+      { id: 'worldLabelMaxLen', type: 'slider', label: '3D Label Max Length', min: 4, max: 24, step: 1, default: 14 },
+      { id: 'worldLabelScale', type: 'slider', label: '3D Label Scale', min: 0.6, max: 2, step: 0.1, default: 1 },
+      { id: 'worldMaxDist', type: 'slider', label: '3D Max Distance', min: 50, max: 2000, step: 50, default: 1000 }
+    ],
+
+    init() {
+      const st = this;
+      st._enabled = false;
+      st._destroyed = false;
+      st._raf = 0;
+      st._cfg = {};
+      st._terrainCanvas = null;
+      st._terrainCtx = null;
+      st._displayCanvas = null;
+      st._displayCtx = null;
+      st._hudEl = null;
+      st._currentSize = 0;
+      st._sampleSize = 0;
+      st._currentRow = 0;
+      st._fastRefreshFrames = 0;
+      st._scanCenter = null;
+      st._roomKey = null;
+      st._roomStoragePrefix = 'ac_minimap_waypoints_v1:';
+      st._smoothYaw = null;
+      st._displayPos = null;
+      st._lastGameVisible = null;
+      st._gameWatchId = 0;
+      st._modalEl = null;
+      st._trail = [];
+      st._warned = false;
+      st._lastSampleMs = 0;
+      st._lastRenderMs = 0;
+      st._lastFrameTime = 0;
+      st._lastEpoch = -1;
+      st._heightCache = new Map();
+      st._unwrappedBlocks = new Map();
+      st._waypoints = [];
+      st._unsubCfg = null;
+      st._unsubWorld = null;
+      st._modalOpen = false;
+      st._worldContainer = null;
+      st._worldEls = [];
+      st._renderer = null;
+      st._origRender = null;
+      st._lastWorldUpdate = 0;
+      st._diagLogged = false;
+
+      st._isTyping = () => {
+        const a = document.activeElement;
+        if (!a) return false;
+        if (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA') {
+          const r = a.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) return true;
+        }
+        return !!a.isContentEditable;
+      };
+
+      /* --- Waypoint 永続化 --- */
+      // Celestarと同じく pathname + roomId/room をルーム識別子にする
+      st._getRoomKey = function () {
+        try {
+          const path = location.pathname.replace(/\/+$/, '') || '/';
+          const params = new URLSearchParams(location.search);
+          const room = params.get('roomId') || params.get('room') || '';
+          return room ? `${path}?roomId=${encodeURIComponent(room)}` : path;
+        } catch (_) { return '/'; }
+      };
+
+      st._roomStorageKey = function (roomKey) {
+        return this._roomStoragePrefix + encodeURIComponent(roomKey || '/');
+      };
+
+      st._parseWaypoints = function () {
+        const roomKey = this._getRoomKey();
+        this._roomKey = roomKey;
+        let raw = null;
+        try { raw = localStorage.getItem(this._roomStorageKey(roomKey)); } catch (_) {}
+        // 初回移行: 旧ConfigのWaypointを現在のルームに取り込む
+        if (raw == null) {
+          let migrated = false;
+          try { migrated = localStorage.getItem(this._roomStoragePrefix + 'migration_done') === '1'; } catch (_) {}
+          raw = migrated ? '[]' : (this._cfg.waypointsJson || '[]');
+          try {
+            localStorage.setItem(this._roomStorageKey(roomKey), raw);
+            localStorage.setItem(this._roomStoragePrefix + 'migration_done', '1');
+          } catch (_) {}
+        }
+        try {
+          const list = JSON.parse(raw || '[]');
+          this._waypoints = Array.isArray(list)
+            ? list.filter((w) => w && typeof w.x === 'number' && typeof w.z === 'number')
+            : [];
+        } catch (_) { this._waypoints = []; }
+      };
+
+      st._saveWaypoints = function (list) {
+        this._waypoints = list;
+        const json = JSON.stringify(list);
+        try { localStorage.setItem(this._roomStorageKey(this._roomKey || this._getRoomKey()), json); } catch (e) {
+          console.warn('[Minimap] Waypoint save failed:', e);
+        }
+        // 旧UI/設定との互換用。正式な保存先はルーム別localStorage
+        try { API.Config.set('mods.minimap.waypointsJson', json); API.Config.flush(); } catch (_) {}
+        if (this._syncWorldEls) this._syncWorldEls();
+      };
+
+      st._checkRoomWaypoints = function () {
+        const nextKey = this._getRoomKey();
+        if (nextKey === this._roomKey) return;
+        this._roomKey = nextKey;
+        this._parseWaypoints();
+        if (this._modalOpen && this._modalClose) this._modalClose();
+        if (this._syncWorldEls) this._syncWorldEls();
+      };
+
+      st._addWaypoint = function () {
+        const gw = API.Game.world();
+        if (!gw || !gw.player) return;
+        const player = unwrap(gw.player);
+        const pos = API.Game.pos(player) ||
+          (player.physicsPosComp && player.physicsPosComp.lerpPosTo);
+        if (!pos) return;
+        const list = this._waypoints.slice();
+        list.push({
+          name: 'WP' + (list.length + 1),
+          x: Math.round(pos.x * 10) / 10,
+          y: Math.round(pos.y * 10) / 10,
+          z: Math.round(pos.z * 10) / 10,
+          color: this._cfg.waypointDefaultColor || '#7b2fe6'
+        });
+        this._saveWaypoints(list);
+        this._toast('Waypoint added. Press ' + (this._cfg.waypointManagerKey || 'KeyJ') + ' to manage.');
+      };
+
+      st._toast = function (msg) {
+        const t = document.createElement('div');
+        t.textContent = msg;
+        t.style.cssText =
+          'position:fixed;bottom:40px;left:50%;transform:translateX(-50%);' +
+          'background:rgba(15,15,20,.92);color:#e6e9ef;padding:10px 18px;border-radius:8px;' +
+          'font:600 12px Inter,sans-serif;z-index:2147483600;pointer-events:none;' +
+          'box-shadow:0 8px 30px rgba(0,0,0,.6);transition:opacity .3s;';
+        document.body.appendChild(t);
+        setTimeout(() => { t.style.opacity = '0'; }, 1600);
+        setTimeout(() => t.remove(), 2000);
+      };
+
+      /* --- Waypoint 管理モーダル --- */
+      st._openManager = function () {
+        if (st._modalOpen) return;
+        st._modalOpen = true;
+        try { if (document.pointerLockElement) document.exitPointerLock(); } catch (_) {}
+
+        const overlay = document.createElement('div');
+        overlay.style.cssText =
+          'position:fixed;inset:0;z-index:2147483600;background:rgba(0,0,0,.7);' +
+          'backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;' +
+          "font-family:Inter,'Segoe UI',Arial,sans-serif;";
+
+        const panel = document.createElement('div');
+        panel.style.cssText =
+          'background:#1a1a1d;border-radius:10px;width:min(560px,92vw);max-height:82vh;' +
+          'display:flex;flex-direction:column;color:#e6e9ef;' +
+          'box-shadow:0 30px 80px rgba(0,0,0,.8),0 0 0 1px rgba(255,255,255,.06);';
+
+        const close = () => {
+          overlay.remove();
+          st._modalEl = null;
+          st._modalClose = null;
+          st._modalOpen = false;
+          document.removeEventListener('keydown', escKey, true);
+        };
+        const escKey = (e) => { if (e.key === 'Escape') close(); };
+        document.addEventListener('keydown', escKey, true);
+        st._modalClose = close;
+
+        const render = () => {
+          const wps = st._waypoints;
+          panel.innerHTML = `
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid rgba(255,255,255,.06);">
+              <h3 style="margin:0;font-size:14px;color:#fff;">Waypoints <span style="color:#7c8088;font-weight:500;">(${wps.length})</span></h3>
+              <button class="wp-close-btn" style="background:rgba(255,255,255,.05);border:none;color:#c4c7cf;border-radius:6px;padding:6px 14px;cursor:pointer;font-size:12px;font-weight:600;">Close</button>
+            </div>
+            <div class="wp-list" style="flex:1;overflow-y:auto;padding:14px 20px;display:flex;flex-direction:column;gap:8px;"></div>
+            <div style="padding:12px 20px;border-top:1px solid rgba(255,255,255,.06);font-size:10.5px;color:#7c8088;text-align:center;">
+              <b style="color:#93c5fd;">${st._cfg.waypointKey || 'KeyU'}</b> adds · <b style="color:#93c5fd;">${st._cfg.waypointManagerKey || 'KeyJ'}</b> opens
+            </div>
+          `;
+          const list = panel.querySelector('.wp-list');
+          if (!wps.length) {
+            list.innerHTML = `<div style="text-align:center;color:#555962;padding:40px 20px;font-size:12px;">No waypoints yet.</div>`;
+          } else {
+            wps.forEach((wp, idx) => {
+              const row = document.createElement('div');
+              row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:9px 10px;background:#232328;border-radius:7px;';
+              row.innerHTML = `
+                <input class="wp-name" type="text" value="${escapeHtml(wp.name || '')}"
+                  style="flex:1;min-width:0;background:#0f0f11;border:1px solid rgba(255,255,255,.08);border-radius:5px;padding:6px 9px;color:#e6e9ef;font:inherit;font-size:12px;outline:none;">
+                <input class="wp-color" type="color" value="${wp.color || '#7b2fe6'}"
+                  style="width:32px;height:28px;border:1px solid rgba(255,255,255,.08);border-radius:5px;padding:0;cursor:pointer;background:transparent;">
+                <span style="font-size:10px;color:#7c8088;font-family:ui-monospace,monospace;white-space:nowrap;">${wp.x.toFixed(0)}, ${wp.z.toFixed(0)}</span>
+                <button class="wp-del" style="background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.3);color:#f87171;border-radius:5px;padding:5px 10px;cursor:pointer;font-size:11px;font-weight:600;">×</button>
+              `;
+              const nameEl = row.querySelector('.wp-name');
+              const colorEl = row.querySelector('.wp-color');
+              const delEl = row.querySelector('.wp-del');
+              nameEl.addEventListener('input', () => {
+                const l = st._waypoints.slice();
+                l[idx] = { ...l[idx], name: nameEl.value.slice(0, 32) || 'WP' };
+                st._saveWaypoints(l);
+              });
+              colorEl.addEventListener('input', () => {
+                const l = st._waypoints.slice();
+                l[idx] = { ...l[idx], color: colorEl.value };
+                st._saveWaypoints(l);
+                if (st._worldEls[idx]) st._worldEls[idx]._lastColor = null;
+              });
+              delEl.addEventListener('click', () => {
+                const l = st._waypoints.filter((_, i) => i !== idx);
+                st._saveWaypoints(l);
+                render();
+              });
+              list.appendChild(row);
+            });
+          }
+          panel.querySelector('.wp-close-btn').addEventListener('click', close);
+        };
+
+        overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+        overlay.appendChild(panel);
+        document.body.appendChild(overlay);
+        st._modalEl = overlay;
+        render();
+      };
+
+      /* --- キー入力 --- */
+      st._onKeyDown = function (e) {
+        if (!st._enabled || st._destroyed || st._modalOpen) return;
+        if (st._isTyping() || !document.pointerLockElement || e.repeat) return;
+        if (e.code === (st._cfg.waypointKey || 'KeyU')) {
+          e.preventDefault(); e.stopPropagation();
+          try { e.stopImmediatePropagation(); } catch (_) {}
+          st._addWaypoint(); return;
+        }
+        if (e.code === (st._cfg.waypointManagerKey || 'KeyJ')) {
+          e.preventDefault(); e.stopPropagation();
+          try { e.stopImmediatePropagation(); } catch (_) {}
+          st._openManager();
+        }
+      };
+      document.addEventListener('keydown', st._onKeyDown, true);
+
+      /* --- 3D Waypoint DOM --- */
+      st._ensureWorldContainer = function () {
+        if (st._worldContainer && st._worldContainer.isConnected) return st._worldContainer;
+        st._worldContainer = document.createElement('div');
+        st._worldContainer.id = 'ac-minimap-world-wp';
+        st._worldContainer.style.cssText =
+          'position:fixed;inset:0;pointer-events:none;z-index:2147483000;overflow:hidden;';
+        document.body.appendChild(st._worldContainer);
+        return st._worldContainer;
+      };
+
+      st._syncWorldEls = function () {
+        const c = st._ensureWorldContainer();
+        while (c.firstChild) c.removeChild(c.firstChild);
+        st._worldEls = [];
+        const wps = st._waypoints || [];
+        for (let i = 0; i < wps.length; i++) {
+          const el = document.createElement('div');
+          el.style.cssText =
+            'position:absolute;left:0;top:0;pointer-events:none;will-change:left,top,transform;display:none;';
+
+          // ★ Xaero風の見た目: ピン + ラベル + 距離
+          el.innerHTML =
+            '<div class="wp-box" style="display:flex;flex-direction:column;align-items:center;pointer-events:none;">' +
+              '<div class="wp-pin" style="width:13px;height:13px;border-radius:1px;transform:rotate(45deg);border:2px solid currentColor;background:rgba(0,0,0,.24);box-shadow:0 0 7px rgba(0,0,0,.9),0 0 12px currentColor;margin-bottom:4px;position:relative;"><i style="position:absolute;width:4px;height:4px;border-radius:50%;background:#fff;left:50%;top:50%;transform:translate(-50%,-50%);box-shadow:0 0 3px #000;"></i></div>' +
+              '<div class="wp-line" style="width:2px;height:10px;background:currentColor;opacity:.7;margin-top:-4px;box-shadow:0 0 4px rgba(0,0,0,.6);"></div>' +
+              '<div class="wp-label" style="padding:4px 10px;border-radius:4px;font-family:Inter,sans-serif;font-size:12px;font-weight:700;white-space:nowrap;background:rgba(0,0,0,.72);color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.9);box-shadow:0 2px 8px rgba(0,0,0,.6);display:flex;gap:6px;align-items:center;margin-top:2px;">' +
+                '<span class="wp-name"></span>' +
+                '<span class="wp-dist" style="opacity:.7;font-weight:500;font-size:11px;"></span>' +
+              '</div>' +
+            '</div>' +
+            '<div class="wp-off" style="display:none;flex-direction:column;align-items:center;gap:4px;">' +
+              '<div class="wp-off-arrow" style="width:0;height:0;border-left:10px solid transparent;border-right:10px solid transparent;border-bottom:16px solid;filter:drop-shadow(0 0 4px #000);"></div>' +
+              '<div class="wp-off-label" style="background:rgba(0,0,0,.8);padding:3px 9px;border-radius:3px;font-family:Inter,sans-serif;font-size:11px;font-weight:700;white-space:nowrap;color:#fff;border:1px solid;box-shadow:0 2px 6px rgba(0,0,0,.5);"></div>' +
+            '</div>';
+
+          c.appendChild(el);
+          st._worldEls.push({
+            el,
+            wp: wps[i],
+            boxEl: el.querySelector('.wp-box'),
+            pinEl: el.querySelector('.wp-pin'),
+            labelEl: el.querySelector('.wp-label'),
+            nameEl: el.querySelector('.wp-name'),
+            distEl: el.querySelector('.wp-dist'),
+            offEl: el.querySelector('.wp-off'),
+            offArrowEl: el.querySelector('.wp-off-arrow'),
+            offLabelEl: el.querySelector('.wp-off-label'),
+            _lastMode: null, _lastColor: null, _lastName: null,
+            _lastDist: null, _lastRot: null, _lastOffLabel: null
+          });
+        }
+      };
+
+      /* --- 3D Waypoint 更新 --- */
+      st._updateWorldEls = function (cam) {
+        if (!cam || !cam.matrixWorld || !st._worldEls.length) return;
+        const cfg = st._cfg;
+        if (cfg.showWorldWaypoints === false) {
+          for (const it of st._worldEls) {
+            if (it._lastMode !== 'hidden') { it.el.style.display = 'none'; it._lastMode = 'hidden'; }
+          }
+          return;
+        }
+
+        const gw = API.Game.world();
+        if (!gw || !gw.player) return;
+        const player = unwrap(gw.player);
+        const playerPos = API.Game.pos(player) ||
+          (player.physicsPosComp && player.physicsPosComp.lerpPosTo);
+        if (!playerPos || !cam.position) return;
+
+        const W = window.innerWidth, H = window.innerHeight;
+        const cx = W / 2, cy = H / 2, margin = 48;
+        const rx = Math.max(24, cx - margin), ry = Math.max(24, cy - margin);
+        const showName = cfg.showWaypointNames !== false;
+        const showDist = cfg.showWaypointDistance !== false;
+        const maxLen = Math.max(4, Math.min(24, Number(cfg.worldLabelMaxLen ?? 14)));
+        const baseScale = Math.max(0.6, Math.min(2, Number(cfg.worldLabelScale ?? 1)));
+        const maxDist = Math.max(50, Math.min(2000, Number(cfg.worldMaxDist ?? 1000)));
+        const Vec3Ctor = (player.position && player.position.constructor) || cam.position.constructor;
+        let forward = null;
+        try {
+          if (typeof cam.getWorldDirection === 'function') forward = cam.getWorldDirection(new Vec3Ctor(0, 0, 0));
+        } catch (_) {}
+        if (!forward) forward = { x: 0, y: 0, z: -1 };
+
+        for (const it of st._worldEls) {
+          const wp = it.wp;
+          if (!wp) {
+            if (it._lastMode !== 'hidden') { it.el.style.display = 'none'; it._lastMode = 'hidden'; }
+            continue;
+          }
+          try {
+            // Celestarと同じ考え方: 距離の基準はプレイヤーではなくカメラ位置。
+            const dx = wp.x - cam.position.x;
+            const dy = wp.y - cam.position.y;
+            const dz = wp.z - cam.position.z;
+            const dist = Math.hypot(dx, dy, dz);
+            if (!Number.isFinite(dist) || dist < 1 || dist > maxDist) {
+              if (it._lastMode !== 'hidden') { it.el.style.display = 'none'; it._lastMode = 'hidden'; }
+              continue;
+            }
+
+            // 投影前にカメラ前方との内積を確認。背面の座標反転による誤表示を防ぐ。
+            const inFront = dx * forward.x + dy * forward.y + dz * forward.z > 0;
+            let sx = null, sy = null;
+            if (inFront) {
+              const v = new Vec3Ctor(wp.x, wp.y, wp.z);
+              v.project(cam);
+              if (Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z)) {
+                sx = (v.x * 0.5 + 0.5) * W;
+                sy = (1 - (v.y * 0.5 + 0.5)) * H;
+              }
+            }
+            const onScreen = inFront && sx !== null && vIsFinite(sx) && vIsFinite(sy) &&
+              sx >= margin && sx <= W - margin && sy >= margin && sy <= H - margin;
+
+            const distScale = Math.max(0.68, Math.min(1.12, 1.12 - (dist / maxDist) * 0.42));
+            const scale = baseScale * distScale;
+            const color = wp.color || '#7b2fe6';
+            const nameStr = showName ? abbrev(wp.name, maxLen) : '';
+            const distStr = showDist ? Math.round(dist) + 'm' : '';
+
+            if (onScreen) {
+              if (it._lastMode !== 'onscreen') {
+                it.boxEl.style.display = 'flex';
+                it.offEl.style.display = 'none';
+                it.el.style.display = 'block';
+                it.el.style.transform = 'translate(-50%, -100%)';
+                it._lastMode = 'onscreen';
+              }
+              it.el.style.left = sx + 'px';
+              it.el.style.top = sy + 'px';
+              it.boxEl.style.transform = 'scale(' + scale + ')';
+              it.boxEl.style.transformOrigin = 'center bottom';
+              if (it._lastColor !== color) {
+                it.pinEl.style.color = color;
+                it.pinEl.style.borderColor = color;
+                it.pinEl.style.background = 'rgba(0,0,0,.28)';
+                it.offArrowEl.style.borderBottomColor = color;
+                it.offLabelEl.style.borderColor = color;
+                it.offLabelEl.style.color = color;
+                it._lastColor = color;
+              }
+              if (it._lastName !== nameStr) { it.nameEl.textContent = nameStr; it._lastName = nameStr; }
+              if (it._lastDist !== distStr) { it.distEl.textContent = distStr; it._lastDist = distStr; }
+            } else {
+              if (it._lastMode !== 'offscreen') {
+                it.boxEl.style.display = 'none';
+                it.offEl.style.display = 'flex';
+                it.el.style.display = 'block';
+                it.el.style.transform = 'translate(-50%, -50%)';
+                it._lastMode = 'offscreen';
+              }
+              // 前方で画面外なら投影位置、背面ならカメラ方位から方向を決める。
+              let angle;
+              if (inFront && sx !== null && sy !== null) {
+                angle = Math.atan2(sy - cy, sx - cx);
+              } else {
+                const fl = Math.hypot(forward.x, forward.z) || 1;
+                const wl = Math.hypot(dx, dz) || 1;
+                const fx = forward.x / fl, fz = forward.z / fl;
+                const wx = dx / wl, wz = dz / wl;
+                const cross = fx * wz - fz * wx;
+                const dot = fx * wx + fz * wz;
+                const bearing = Math.atan2(cross, dot);
+                angle = bearing - Math.PI / 2;
+              }
+              const ca = Math.cos(angle), sa = Math.sin(angle);
+              const t = 1 / Math.sqrt((ca * ca) / (rx * rx) + (sa * sa) / (ry * ry));
+              const ex = cx + ca * t, ey = cy + sa * t;
+              const rot = angle * 180 / Math.PI + 90;
+              it.el.style.left = ex + 'px';
+              it.el.style.top = ey + 'px';
+              it.offEl.style.transform = 'scale(' + scale + ')';
+              if (it._lastRot !== rot) { it.offArrowEl.style.transform = 'rotate(' + rot + 'deg)'; it._lastRot = rot; }
+              if (it._lastColor !== color) {
+                it.offArrowEl.style.borderBottomColor = color;
+                it.offLabelEl.style.borderColor = color;
+                it.offLabelEl.style.color = color;
+                it._lastColor = color;
+              }
+              const offLabel = nameStr ? (nameStr + (distStr ? ' ' + distStr : '')) : distStr;
+              if (it._lastOffLabel !== offLabel) { it.offLabelEl.textContent = offLabel; it._lastOffLabel = offLabel; }
+            }
+          } catch (_) {
+            if (it._lastMode !== 'hidden') { it.el.style.display = 'none'; it._lastMode = 'hidden'; }
+          }
+        }
+      };
+
+      function vIsFinite(n) { return Number.isFinite(n); }
+
+      /* --- renderer hook: メインカメラのみ処理 --- */
+      st._installWorldHook = function () {
+        const gw = API.Game.world();
+        if (!gw || !gw.threeScene) return false;
+        const renderer = unwrap(gw.threeScene.renderer);
+        if (!renderer) return false;
+        if (renderer._minimapWorldHooked && st._renderer === renderer) return true;
+        if (st._renderer && st._origRender && st._renderer._minimapWorldHooked) {
+          try { st._renderer.render = st._origRender; } catch (_) {}
+          st._renderer._minimapWorldHooked = false;
+        }
+        renderer._minimapWorldHooked = true;
+        const orig = renderer.render;
+        renderer._minimapWorldOrig = orig;
+        st._renderer = renderer;
+        st._origRender = orig;
+        renderer.render = function (s, cam) {
+          const result = orig.call(this, s, cam);
+          if (!st._enabled || st._destroyed) return result;
+          // ★ メインカメラのみ処理（shadowMap等を除外）
+          const mainCam = API.Game.camera();
+          if (!mainCam || !cam || cam.uuid !== mainCam.uuid) return result;
+          const now = performance.now();
+          if (now - st._lastWorldUpdate < 33) return result;
+          st._lastWorldUpdate = now;
+          try { st._updateWorldEls(mainCam); } catch (_) {}
+          return result;
+        };
+        return true;
+      };
+
+      st._uninstallWorldHook = function () {
+        if (st._renderer && st._renderer._minimapWorldHooked) {
+          try { st._renderer.render = st._renderer._minimapWorldOrig; } catch (_) {}
+          st._renderer._minimapWorldHooked = false;
+        }
+        st._renderer = null;
+        st._origRender = null;
+      };
+
+      /* --- HUD 登録 --- */
+      if (API.HUD) {
+        API.HUD.register('minimap', {
+          modId: MOD_ID,
+          defaultX: 10,
+          defaultY: 300,
+          render(el) {
+            st._hudEl = el;
+            el.style.cssText = 'pointer-events:none; display:block; border-radius:50%; overflow:hidden;';
+            el.style.width = '144px';
+            el.style.height = '144px';
+            const cv = document.createElement('canvas');
+            cv.style.cssText = 'display:block;transform:translateZ(0);backface-visibility:hidden;';
+            el.appendChild(cv);
+            st._displayCanvas = cv;
+            st._displayCtx = cv.getContext('2d');
+            const tc = document.createElement('canvas');
+            st._terrainCanvas = tc;
+            st._terrainCtx = tc.getContext('2d');
+            st._terrainCtx.imageSmoothingEnabled = true;
+            st._currentSize = 0;
+            st._applySize();
+          },
+          update(el) {
+            st._hudEl = el;
+            st._applySize();
+          }
+        });
+      }
+
+      /* --- Match / menu visibility guard --- */
+      st._checkGameVisibility = function () {
+        let inGame = false;
+        try {
+          const gw = API.Game.world();
+          const home = document.querySelector('.home');
+          inGame = !!(gw && gw.player && !home);
+        } catch (_) {}
+        if (st._lastGameVisible === inGame) return;
+        st._lastGameVisible = inGame;
+        if (!inGame) {
+          if (st._hudEl) st._hudEl.style.display = 'none';
+          if (st._worldContainer) st._worldContainer.style.display = 'none';
+          if (st._modalClose) st._modalClose();
+          else if (st._modalEl) { st._modalEl.remove(); st._modalEl = null; st._modalOpen = false; }
+          st._displayPos = null;
+          st._trail = [];
+        } else if (st._enabled) {
+          if (st._hudEl) st._hudEl.style.display = 'block';
+          if (st._worldContainer) st._worldContainer.style.display = 'block';
+          st._syncWorldEls();
+        }
+      };
+      st._gameWatchId = setInterval(() => {
+        if (!st._destroyed && st._enabled) st._checkGameVisibility();
+      }, 250);
+
+      // renderer hook 定期リトライ
+      st._rendererRetryId = setInterval(() => {
+        if (st._enabled && !st._destroyed && !st._renderer) {
+          st._installWorldHook();
+        }
+      }, 2500);
+    },
+
+    _applySize() {
+      const st = this;
+      const size = Math.max(96, Math.min(256, Number(st._cfg.size ?? 144)));
+      const scale = Math.max(0.25, Math.min(1, Number(st._cfg.sampleScale ?? 50) / 100));
+      const radius = Math.max(16, Math.min(64, Number(st._cfg.radius ?? 32)));
+      const refreshDist = Math.max(8, Math.min(32, Number(st._cfg.refreshDist ?? 16)));
+      const sampleRadius = radius + refreshDist;
+      const rawSize = size * scale * (sampleRadius / radius);
+      const sampleSize = Math.max(48, Math.min(192, Math.round(rawSize)));
+      if (st._currentSize === size && st._sampleSize === sampleSize) return;
+      st._currentSize = size;
+      st._sampleSize = sampleSize;
+      if (st._displayCanvas) {
+        st._displayCanvas.width = size;
+        st._displayCanvas.height = size;
+        st._displayCanvas.style.width = size + 'px';
+        st._displayCanvas.style.height = size + 'px';
+      }
+      if (st._terrainCanvas) {
+        st._terrainCanvas.width = sampleSize;
+        st._terrainCanvas.height = sampleSize;
+      }
+      if (st._hudEl) {
+        st._hudEl.style.width = size + 'px';
+        st._hudEl.style.height = size + 'px';
+      }
+      st._currentRow = 0;
+      st._heightCache.clear();
+    },
+
+    _getSkyColor() {
+      const cfg = this._cfg;
+      const mode = cfg.skyColorMode || 'sky';
+      if (mode === 'custom') return cfg.customSkyColor || '#87CEEB';
+      const gw = API.Game.world();
+      if (gw && gw.threeScene) {
+        const scene = unwrap(gw.threeScene.scene);
+        if (mode === 'fog' && scene && scene.fog && scene.fog.color) {
+          const c = scene.fog.color;
+          return 'rgb(' + Math.round(c.r * 255) + ',' + Math.round(c.g * 255) + ',' + Math.round(c.b * 255) + ')';
+        }
+        if (scene && scene.background && scene.background.isColor) {
+          const c = scene.background;
+          return 'rgb(' + Math.round(c.r * 255) + ',' + Math.round(c.g * 255) + ',' + Math.round(c.b * 255) + ')';
+        }
+      }
+      return '#87CEEB';
+    },
+
+    /* ★ プレイヤーY基準 + nullキャッシュ再試行 */
+    _sampleRows() {
+      const t0 = performance.now();
+      const st = this;
+      const cfg = st._cfg;
+      const sampleSize = st._sampleSize;
+      st._checkRoomWaypoints();
+      if (!st._terrainCtx || sampleSize < 1) return;
+
+      const gw = API.Game.world();
+      if (!gw || !gw.player) return;
+      const player = unwrap(gw.player);
+      const pos = API.Game.pos(player) ||
+        (player.physicsPosComp && player.physicsPosComp.lerpPosTo);
+      if (!pos) return;
+      const cm = unwrap(gw.chunkManager);
+      if (!cm || typeof cm.getBlock !== 'function') return;
+      const blocks = unwrap(cm.blocks);
+      if (!blocks) return;
+
+      // Epoch change
+      if (st._lastEpoch !== API.Game.epoch) {
+        st._lastEpoch = API.Game.epoch;
+        st._scanCenter = null;
+        st._currentRow = 0;
+        st._fastRefreshFrames = 0;
+        st._heightCache.clear();
+        st._unwrappedBlocks.clear();
+        st._trail = [];
+        st._diagLogged = false;
+        if (st._terrainCtx && st._terrainCanvas) {
+          st._terrainCtx.clearRect(0, 0, st._terrainCanvas.width, st._terrainCanvas.height);
+        }
+      }
+
+      const playerY = Math.floor(pos.y);
+      const scanUp = Math.max(16, Math.min(128, Number(cfg.scanUp ?? 48)));
+      const scanDown = Math.max(32, Math.min(192, Number(cfg.scanDown ?? 96)));
+      const maxY = playerY + scanUp;
+      const minY = playerY - scanDown;
+
+      const radius = Math.max(16, Math.min(64, Number(cfg.radius ?? 32)));
+      const refreshDist = Math.max(8, Math.min(32, Number(cfg.refreshDist ?? 16)));
+      const sampleRadius = radius + refreshDist;
+      const blocksPerSample = (sampleRadius * 2) / sampleSize;
+
+      const normalSpeed = Math.max(1, Math.min(8, Number(cfg.updateSpeed ?? 3)));
+      const fastSpeed = Math.max(4, Math.min(24, Number(cfg.fastRefreshSpeed ?? 10)));
+      const rowsPerFrame = st._fastRefreshFrames > 0 ? fastSpeed : normalSpeed;
+
+      const px = Math.floor(pos.x);
+      const pz = Math.floor(pos.z);
+
+      // スクロール式更新: 既存地形を移動し、空いた端だけを再スキャン
+      if (!st._scanCenter) {
+        st._scanCenter = { x: px, z: pz, y: playerY };
+        st._currentRow = 0;
+        st._fastRefreshFrames = Math.ceil(sampleSize / fastSpeed);
+      } else {
+        const dx = px - st._scanCenter.x;
+        const dz = pz - st._scanCenter.z;
+        const dy = playerY - st._scanCenter.y;
+        if (Math.abs(dx) >= refreshDist || Math.abs(dz) >= refreshDist || Math.abs(dy) >= 16) {
+          const oldCenter = st._scanCenter;
+          const shiftX = -dx / blocksPerSample;
+          const shiftY = -dz / blocksPerSample;
+          if (Math.abs(dy) < 16 && Math.abs(shiftX) < sampleSize && Math.abs(shiftY) < sampleSize) {
+            const temp = document.createElement('canvas');
+            temp.width = sampleSize; temp.height = sampleSize;
+            const tctx = temp.getContext('2d');
+            tctx.drawImage(st._terrainCanvas, 0, 0);
+            st._terrainCtx.clearRect(0, 0, sampleSize, sampleSize);
+            st._terrainCtx.drawImage(temp, shiftX, shiftY);
+          } else {
+            // 大きな移動/高度変更時だけ全体を再構築
+            st._terrainCtx.clearRect(0, 0, sampleSize, sampleSize);
+            st._heightCache.clear();
+          }
+          st._scanCenter = { x: px, z: pz, y: playerY };
+          st._currentRow = 0;
+          st._fastRefreshFrames = Math.ceil(sampleSize / fastSpeed);
+          if (cfg.showTrail !== false) {
+            const last = st._trail[st._trail.length - 1];
+            if (!last || Math.abs(px - last.x) + Math.abs(pz - last.z) >= 4) {
+              st._trail.push({ x: px, z: pz });
+              const maxLen = Math.max(10, Math.min(100, Number(cfg.trailLength ?? 50)));
+              while (st._trail.length > maxLen) st._trail.shift();
+            }
+          }
+        }
+      }
+
+      const cx = st._scanCenter.x;
+      const cz = st._scanCenter.z;
+      const baseY = st._scanCenter.y;
+      const effMaxY = baseY + scanUp;
+      const effMinY = baseY - scanDown;
+
+      const ctx = st._terrainCtx;
+      const now = performance.now();
+
+      const getBd = (id) => {
+        let bd = st._unwrappedBlocks.get(id);
+        if (bd === undefined) {
+          bd = blocks[id] ? unwrap(blocks[id]) : null;
+          st._unwrappedBlocks.set(id, bd);
+        }
+        return bd;
+      };
+
+      let diagSample = null;
+
+      for (let r = 0; r < rowsPerFrame; r++) {
+        const row = st._currentRow;
+        const wz = Math.floor(cz + (row - sampleSize / 2) * blocksPerSample);
+        for (let col = 0; col < sampleSize; col++) {
+          const wx = Math.floor(cx + (col - sampleSize / 2) * blocksPerSample);
+          const key = wx + ',' + wz;
+          const cached = st._heightCache.get(key);
+
+          let color = null;
+
+          if (cached !== undefined) {
+            if (cached.color !== null) {
+              // キャッシュヒット: 上方向のみ再チェック
+              const checkTop = Math.min(effMaxY, cached.y + 8);
+              for (let y = checkTop; y > cached.y; y--) {
+                const id = cm.getBlock(wx, y, wz);
+                if (!id) continue;
+                const bd = getBd(id);
+                const t = classifyBlock(bd);
+                if (t === 'opaque' || t === 'liquid') {
+                  cached.y = y;
+                  cached.color = blockColor(bd, id);
+                  break;
+                }
+              }
+              color = cached.color;
+            } else {
+              // null: 1秒後に再試行
+              if (now - (cached.checkedAt || 0) > 1000) {
+                cached.checkedAt = now;
+                for (let y = effMaxY; y >= effMinY; y -= 2) {
+                  const id = cm.getBlock(wx, y, wz);
+                  if (!id) continue;
+                  const bd = getBd(id);
+                  const t = classifyBlock(bd);
+                  if (t === 'opaque' || t === 'liquid') {
+                    cached.y = y;
+                    cached.color = blockColor(bd, id);
+                    color = cached.color;
+                    break;
+                  }
+                }
+              }
+            }
+          } else {
+            // 初回スキャン: 粗 → 精密
+            let coarseY = -1;
+            for (let y = effMaxY; y >= effMinY; y -= 4) {
+              const id = cm.getBlock(wx, y, wz);
+              if (!id) continue;
+              const bd = getBd(id);
+              const t = classifyBlock(bd);
+              if (t === 'opaque' || t === 'liquid') { coarseY = y; break; }
+            }
+            let newEntry = { y: -1, color: null, checkedAt: now };
+            if (coarseY >= 0) {
+              const fineTop = Math.min(effMaxY, coarseY + 4);
+              const fineBot = Math.max(effMinY, coarseY - 4);
+              for (let y = fineTop; y >= fineBot; y--) {
+                const id = cm.getBlock(wx, y, wz);
+                if (!id) continue;
+                const bd = getBd(id);
+                const t = classifyBlock(bd);
+                if (t === 'opaque' || t === 'liquid') {
+                  newEntry = { y, color: blockColor(bd, id), checkedAt: now };
+                  color = newEntry.color;
+                  break;
+                }
+              }
+            }
+            st._heightCache.set(key, newEntry);
+
+            // 診断用: 最初の1マスだけログ
+            if (!st._diagLogged && col === 0 && row === 0) {
+              diagSample = { wx, wz, maxY: effMaxY, minY: effMinY, coarseY, finalColor: color };
+            }
+          }
+
+          if (color) { ctx.fillStyle = color; ctx.fillRect(col, row, 1, 1); }
+          else { ctx.clearRect(col, row, 1, 1); }
+        }
+        st._currentRow++;
+        if (st._currentRow >= sampleSize) {
+          st._currentRow = 0;
+          break;
+        }
+      }
+
+      // 診断ログ（初回のみ）
+      if (diagSample && !st._diagLogged) {
+        st._diagLogged = true;
+        console.log('[Minimap DIAG] playerY=', Math.floor(pos.y),
+          '| sample col=', diagSample.wx, diagSample.wz,
+          '| scan Y range=', diagSample.minY, '..', diagSample.maxY,
+          '| coarseY=', diagSample.coarseY,
+          '| finalColor=', diagSample.finalColor,
+          '| blocks[id]=', diagSample.coarseY >= 0 ? 'found' : 'none');
+      }
+
+      if (st._fastRefreshFrames > 0) st._fastRefreshFrames--;
+      st._lastSampleMs = performance.now() - t0;
+    },
+
+    _renderDisplay() {
+      const t0 = performance.now();
+      const st = this;
+      const cfg = st._cfg;
+      const size = st._currentSize;
+      const sampleSize = st._sampleSize;
+      const ctx = st._displayCtx;
+      if (!ctx || !st._terrainCanvas || size < 1) return;
+      const gw = API.Game.world();
+      if (!gw || !gw.player) return;
+      const player = unwrap(gw.player);
+      const rawPos = API.Game.pos(player) ||
+        (player.physicsPosComp && player.physicsPosComp.lerpPosTo);
+      if (!rawPos) return;
+
+      // Exponential position smoothing prevents visible sub-pixel map jitter.
+      const now = performance.now();
+      const dt = st._lastFrameTime ? Math.min(0.1, (now - st._lastFrameTime) / 1000) : 1 / 60;
+      const posAlpha = 1 - Math.exp(-dt * 18);
+      if (!st._displayPos) {
+        st._displayPos = { x: rawPos.x, y: rawPos.y, z: rawPos.z };
+      } else {
+        st._displayPos.x += (rawPos.x - st._displayPos.x) * posAlpha;
+        st._displayPos.y += (rawPos.y - st._displayPos.y) * posAlpha;
+        st._displayPos.z += (rawPos.z - st._displayPos.z) * posAlpha;
+      }
+      const pos = st._displayPos;
+
+      const cam = API.Game.camera();
+      const radius = Math.max(16, Math.min(64, Number(cfg.radius ?? 32)));
+      const refreshDist = Math.max(8, Math.min(32, Number(cfg.refreshDist ?? 16)));
+      const sampleRadius = radius + refreshDist;
+      const blocksPerSample = (sampleRadius * 2) / sampleSize;
+      const blocksPerPixel = (radius * 2) / size;
+
+      const cx = st._scanCenter ? st._scanCenter.x : Math.floor(pos.x);
+      const cz = st._scanCenter ? st._scanCenter.z : Math.floor(pos.z);
+
+      st._lastFrameTime = now;
+
+      let rawYaw = 0;
+      try {
+        if (cam && cam.matrixWorld) {
+          const m = cam.matrixWorld.elements;
+          rawYaw = Math.atan2(-m[8], -m[10]);
+        }
+      } catch (_) {}
+
+      const smoothingBase = Math.max(0.1, Math.min(1, Number(cfg.yawSmoothing ?? 0.45)));
+      const alpha = 1 - Math.pow(1 - smoothingBase, dt * 60);
+      if (st._smoothYaw === null || st._smoothYaw === undefined) st._smoothYaw = rawYaw;
+      else {
+        let dYaw = rawYaw - st._smoothYaw;
+        while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+        while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+        st._smoothYaw += dYaw * alpha;
+      }
+      const yaw = st._smoothYaw;
+      const rotate = cfg.rotateWithCamera === true;
+      const rotation = rotate ? (yaw - Math.PI) : 0;
+      const cosR = Math.cos(rotation);
+      const sinR = Math.sin(rotation);
+
+      ctx.fillStyle = st._getSkyColor();
+      ctx.fillRect(0, 0, size, size);
+
+      const mapRadius = size / 2 - 2;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(size / 2, size / 2, mapRadius, 0, Math.PI * 2);
+      ctx.clip();
+
+      const srcXBlocks = (pos.x - radius) - (cx - sampleRadius);
+      const srcZBlocks = (pos.z - radius) - (cz - sampleRadius);
+      const srcX = srcXBlocks / blocksPerSample;
+      const srcZ = srcZBlocks / blocksPerSample;
+      const srcW = (radius * 2) / blocksPerSample;
+      const sx = Math.max(0, Math.min(sampleSize - srcW, srcX));
+      const sz = Math.max(0, Math.min(sampleSize - srcW, srcZ));
+
+      ctx.save();
+      ctx.translate(size / 2, size / 2);
+      if (rotate) ctx.rotate(rotation);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(st._terrainCanvas, sx, sz, srcW, srcW, -size / 2, -size / 2, size, size);
+      ctx.restore();
+
+      if (cfg.showTrail !== false && st._trail.length > 1) {
+        ctx.strokeStyle = 'rgba(74, 200, 232, 0.6)';
+        ctx.lineWidth = 2;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        for (let i = 0; i < st._trail.length; i++) {
+          const t = st._trail[i];
+          let dx = t.x - pos.x, dz = t.z - pos.z;
+          if (rotate) {
+            const nx = dx * cosR - dz * sinR;
+            const nz = dx * sinR + dz * cosR;
+            dx = nx; dz = nz;
+          }
+          const tx = size / 2 + dx / blocksPerPixel;
+          const ty = size / 2 + dz / blocksPerPixel;
+          if (i === 0) ctx.moveTo(tx, ty); else ctx.lineTo(tx, ty);
+        }
+        ctx.stroke();
+      }
+
+      if (cfg.waypointsEnabled !== false && st._waypoints && st._waypoints.length > 0) {
+        st._renderWaypoints(ctx, size / 2, size / 2, mapRadius, blocksPerPixel, pos, cosR, sinR, rotate);
+      }
+
+      if (cfg.showPlayers !== false) {
+        let playerList = [];
+        try {
+          const ps = unwrap(gw.server && gw.server.players);
+          if (ps instanceof Map) playerList = Array.from(ps.values());
+          else if (Array.isArray(ps)) playerList = ps;
+          else if (ps && typeof ps === 'object') playerList = Object.values(ps);
+        } catch (_) {}
+        const me = player;
+        for (let i = 0; i < playerList.length; i++) {
+          const p = unwrap(playerList[i]);
+          if (!p || p === me) continue;
+          const ppos = API.Game.pos(p) || (p.physicsPosComp && p.physicsPosComp.lerpPosTo);
+          if (!ppos) continue;
+          let dx = ppos.x - pos.x, dz = ppos.z - pos.z;
+          if (rotate) {
+            const nx = dx * cosR - dz * sinR;
+            const nz = dx * sinR + dz * cosR;
+            dx = nx; dz = nz;
+          }
+          const mx = size / 2 + dx / blocksPerPixel;
+          const my = size / 2 + dz / blocksPerPixel;
+          if (Math.hypot(mx - size / 2, my - size / 2) > mapRadius - 3) continue;
+          ctx.fillStyle = '#ff3030';
+          ctx.beginPath();
+          ctx.arc(mx, my, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#000';
+          ctx.lineWidth = 0.5;
+          ctx.stroke();
+        }
+      }
+
+      if (cfg.showSelf !== false) {
+        const arrowRotation = rotate ? 0 : (Math.PI - yaw);
+        ctx.save();
+        ctx.translate(size / 2, size / 2);
+        ctx.rotate(arrowRotation);
+        ctx.fillStyle = '#4ac8e8';
+        ctx.beginPath();
+        ctx.moveTo(0, -7); ctx.lineTo(5, 6); ctx.lineTo(0, 2); ctx.lineTo(-5, 6);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.restore();
+
+      ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(size / 2, size / 2, mapRadius - 1, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(size / 2, size / 2, mapRadius - 2.5, 0, Math.PI * 2);
+      ctx.stroke();
+
+      if (cfg.showCompass !== false) {
+        st._drawCompassRing(ctx, size / 2, size / 2, mapRadius - 10, rotate, cosR, sinR);
+      }
+
+      ctx.fillStyle = 'rgba(0,0,0,0.65)';
+      const txt = Math.floor(pos.x) + ', ' + Math.floor(pos.z);
+      ctx.font = 'bold 10px monospace';
+      const tw = ctx.measureText(txt).width;
+      ctx.fillRect(size / 2 - tw / 2 - 4, size - 16, tw + 8, 14);
+      ctx.fillStyle = 'rgba(255,255,255,0.95)';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(txt, size / 2, size - 9);
+
+      if (cfg.showDebug) {
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
+        ctx.fillRect(0, 0, 160, 16);
+        ctx.fillStyle = '#0f0';
+        ctx.font = '9px monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(
+          'S:' + st._lastSampleMs.toFixed(1) +
+          ' R:' + st._lastRenderMs.toFixed(1) +
+          ' C:' + st._heightCache.size,
+          3, 3
+        );
+      }
+      st._lastRenderMs = performance.now() - t0;
+    },
+
+    _renderWaypoints(ctx, centerX, centerY, mapRadius, blocksPerPixel, pos, cosR, sinR, rotate) {
+      const cfg = this._cfg;
+      const list = this._waypoints;
+      const maxR = mapRadius - 14;
+      const showName = cfg.showWaypointNames !== false;
+      const showDist = cfg.showWaypointDistance !== false;
+      const fadeDist = cfg.waypointDistanceFade === true;
+      const viewR = Math.max(16, Number(cfg.radius ?? 32)) * 2;
+
+      for (let i = 0; i < list.length; i++) {
+        const wp = list[i];
+        let dx = wp.x - pos.x;
+        let dz = wp.z - pos.z;
+        if (rotate) {
+          const nx = dx * cosR - dz * sinR;
+          const nz = dx * sinR + dz * cosR;
+          dx = nx; dz = nz;
+        }
+        const mx = centerX + dx / blocksPerPixel;
+        const my = centerY + dz / blocksPerPixel;
+        const rDist = Math.hypot(mx - centerX, my - centerY);
+        const color = wp.color || '#7b2fe6';
+        const dist = Math.round(Math.hypot(wp.x - pos.x, wp.z - pos.z));
+        const alpha = fadeDist ? Math.max(0.25, 1 - (dist / viewR) * 0.75) : 1;
+
+        const nameStr = showName ? (wp.name || '').slice(0, 8) : '';
+        const distStr = showDist ? dist + 'm' : '';
+        const label = nameStr + (nameStr && distStr ? ' ' : '') + distStr;
+
+        ctx.globalAlpha = alpha;
+
+        if (rDist > maxR) {
+          const angle = Math.atan2(my - centerY, mx - centerX);
+          const px = centerX + Math.cos(angle) * maxR;
+          const py = centerY + Math.sin(angle) * maxR;
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.rotate(angle);
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.moveTo(6, 0); ctx.lineTo(-3, -5); ctx.lineTo(-3, 5);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = '#000';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.restore();
+          if (label) {
+            const labelX = centerX + Math.cos(angle) * (maxR - 18);
+            const labelY = centerY + Math.sin(angle) * (maxR - 18);
+            ctx.font = 'bold 9px monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            const tw = ctx.measureText(label).width;
+            ctx.fillStyle = 'rgba(0,0,0,0.75)';
+            ctx.fillRect(labelX - tw / 2 - 2, labelY - 6, tw + 4, 12);
+            ctx.fillStyle = color;
+            ctx.fillText(label, labelX, labelY);
+          }
+        } else {
+          // ピン風マーカー
+          ctx.save();
+          ctx.translate(mx, my);
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(0, 0, 4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#fff';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          ctx.strokeStyle = '#000';
+          ctx.lineWidth = 0.5;
+          ctx.beginPath();
+          ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+          if (label) {
+            ctx.font = 'bold 9px monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'bottom';
+            const tw = ctx.measureText(label).width;
+            ctx.fillStyle = 'rgba(0,0,0,0.7)';
+            ctx.fillRect(mx - tw / 2 - 2, my - 20, tw + 4, 12);
+            ctx.fillStyle = color;
+            ctx.fillText(label, mx, my - 9);
+          }
+        }
+        ctx.globalAlpha = 1;
+      }
+    },
+
+    _drawCompassRing(ctx, cx, cy, ringR, rotate, cosR, sinR) {
+      const dirs = [
+        { label: 'N', x: 0, z: -1, color: '#ff5050' },
+        { label: 'E', x: 1, z: 0, color: '#ffffff' },
+        { label: 'S', x: 0, z: 1, color: '#ffffff' },
+        { label: 'W', x: -1, z: 0, color: '#ffffff' }
+      ];
+      ctx.font = 'bold 10px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (let i = 0; i < dirs.length; i++) {
+        const dir = dirs[i];
+        let dx = dir.x, dz = dir.z;
+        if (rotate) {
+          const nx = dx * cosR - dz * sinR;
+          const nz = dx * sinR + dz * cosR;
+          dx = nx; dz = nz;
+        }
+        const px = cx + dx * ringR;
+        const py = cy + dz * ringR;
+        ctx.fillStyle = 'rgba(0,0,0,0.7)';
+        ctx.beginPath();
+        ctx.arc(px, py, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = dir.color;
+        ctx.fillText(dir.label, px, py);
+      }
+    },
+
+    _startLoop() {
+      const st = this;
+      if (st._raf) return;
+      const loop = () => {
+        if (!st._enabled || st._destroyed) { st._raf = 0; return; }
+        st._raf = requestAnimationFrame(loop);
+        try {
+          st._sampleRows();
+          st._renderDisplay();
+        } catch (err) {
+          if (!st._warned) { console.warn('[Minimap] loop error:', err); st._warned = true; }
+        }
+      };
+      st._raf = requestAnimationFrame(loop);
+    },
+
+    _stopLoop() {
+      const st = this;
+      if (st._raf) { cancelAnimationFrame(st._raf); st._raf = 0; }
+    },
+
+    apply(enabled, store) {
+      const st = this;
+      st._enabled = !!enabled;
+      st._cfg = store || {};
+      st._warned = false;
+      if (!_colorsLoaded) loadAndNormalizeColors();
+      st._parseWaypoints();
+      if (API.HUD) API.HUD.sync('minimap');
+
+      if (!st._unsubCfg) {
+        try {
+          st._unsubCfg = API.Config.onChange((key, value) => {
+            if (key === 'mods.minimap.waypointsJson') {
+              st._cfg.waypointsJson = value;
+              st._parseWaypoints();
+              st._syncWorldEls();
+            } else if (key === 'mods.minimap.waypointKey') {
+              st._cfg.waypointKey = value;
+            } else if (key === 'mods.minimap.waypointManagerKey') {
+              st._cfg.waypointManagerKey = value;
+            } else if (key === 'mods.minimap.showWorldWaypoints') {
+              st._cfg.showWorldWaypoints = value;
+            }
+          });
+        } catch (_) {}
+      }
+
+      if (!st._unsubWorld) {
+        try {
+          st._unsubWorld = API.Game.onWorldChange(() => {
+            if (!st._enabled) return;
+            st._scanCenter = null;
+            st._currentRow = 0;
+            st._fastRefreshFrames = 0;
+            st._smoothYaw = null;
+            st._displayPos = null;
+            st._lastGameVisible = null;
+            st._trail = [];
+            st._lastWorldUpdate = 0;
+            st._lastEpoch = -1;
+            st._lastFrameTime = 0;
+            st._diagLogged = false;
+            st._heightCache.clear();
+            st._unwrappedBlocks.clear();
+            if (st._terrainCtx && st._terrainCanvas) {
+              st._terrainCtx.clearRect(0, 0, st._terrainCanvas.width, st._terrainCanvas.height);
+            }
+            st._uninstallWorldHook();
+            st._installWorldHook();
+            st._syncWorldEls();
+          });
+        } catch (_) {}
+      }
+
+      if (st._enabled) {
+        st._currentSize = 0;
+        st._applySize();
+        st._currentRow = 0;
+        st._fastRefreshFrames = Math.ceil(st._sampleSize / 10);
+        st._scanCenter = null;
+        st._smoothYaw = null;
+        st._displayPos = null;
+        st._lastGameVisible = null;
+        st._trail = [];
+        st._lastWorldUpdate = 0;
+        st._lastFrameTime = 0;
+        st._diagLogged = false;
+        st._heightCache.clear();
+        st._unwrappedBlocks.clear();
+        if (st._terrainCtx && st._terrainCanvas) {
+          st._terrainCtx.clearRect(0, 0, st._terrainCanvas.width, st._terrainCanvas.height);
+        }
+        st._syncWorldEls();
+        if (st._worldContainer) st._worldContainer.style.display = 'block';
+        st._checkGameVisibility();
+        st._installWorldHook();
+        st._startLoop();
+      } else {
+        st._stopLoop();
+        st._uninstallWorldHook();
+        if (st._modalClose) st._modalClose();
+        else if (st._modalEl) { st._modalEl.remove(); st._modalEl = null; st._modalOpen = false; }
+        if (st._hudEl) st._hudEl.style.display = 'none';
+        if (st._worldContainer) st._worldContainer.style.display = 'none';
+        if (st._worldEls) {
+          for (let i = 0; i < st._worldEls.length; i++) {
+            st._worldEls[i].el.style.display = 'none';
+          }
+        }
+      }
+    },
+
+    destroy() {
+      const st = this;
+      st._destroyed = true;
+      st._enabled = false;
+      st._stopLoop();
+      if (st._gameWatchId) { clearInterval(st._gameWatchId); st._gameWatchId = 0; }
+      if (st._rendererRetryId) { clearInterval(st._rendererRetryId); st._rendererRetryId = 0; }
+      if (st._modalClose) st._modalClose();
+      else if (st._modalEl) { st._modalEl.remove(); st._modalEl = null; st._modalOpen = false; }
+      if (st._onKeyDown) document.removeEventListener('keydown', st._onKeyDown, true);
+      if (st._unsubCfg) { try { st._unsubCfg(); } catch (_) {} st._unsubCfg = null; }
+      if (st._unsubWorld) { try { st._unsubWorld(); } catch (_) {} st._unsubWorld = null; }
+      st._uninstallWorldHook();
+      if (st._worldContainer) {
+        try { st._worldContainer.remove(); } catch (_) {}
+        st._worldContainer = null;
+      }
+      st._worldEls = [];
+      if (API.HUD) {
+        const h = API.HUD.get('minimap');
+        if (h && h.el) h.el.remove();
+      }
+      st._displayCanvas = null;
+      st._displayCtx = null;
+      st._terrainCanvas = null;
+      st._terrainCtx = null;
+      st._heightCache.clear();
+      st._unwrappedBlocks.clear();
+    }
+  });
+
+  try { if (mod && API.Mods.bootMod) API.Mods.bootMod(mod); } catch (error) {
+    console.warn('[Minimap] boot failed:', error);
+  }
+  console.log(
+    '%c[Minimap v11] Player-Y scan + null-retry + Main camera filter + Xaero-style waypoints',
+    'color:#22c55e;font-weight:bold;'
+  );
+})();
