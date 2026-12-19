@@ -1,5 +1,5 @@
 /* ============================================================
-   AeroClient v1.0.0 — Official Release
+   AeroClient v1.1.0 — MineFun Compatibility Update
    Release: stable public version
    Storage: ac.cfg.v29 (+ .bak) | ac-plugins-db | ac-db
    ============================================================ */
@@ -490,34 +490,138 @@ onWorldChange(w, prev) {
   /* ===== Game ===== */
   const Game = (() => {
     let _wc = null, _wt = 0, _wEpoch = 0;
+    const _stores = new Map();
+    const _storeFns = new Map();
+    let _storeInit = null, _storeInitAt = 0;
+
+    function roots() {
+      const out = [];
+      const add = w => { if (w && out.indexOf(w) < 0) out.push(w); };
+      add(window);
+      try { add(window.parent); } catch (_) {}
+      try { add(window.top); } catch (_) {}
+      try { add(window[0] && window[0].top); } catch (_) {}
+      return out;
+    }
+    function storeFromPinia(root, id) {
+      try {
+        const doc = root.document;
+        const appEl = doc && doc.querySelector && doc.querySelector('#app');
+        const app = appEl && appEl.__vue_app__;
+        const pinia = app && app.config && app.config.globalProperties && app.config.globalProperties.$pinia;
+        const value = pinia && pinia._s && pinia._s.get(id);
+        if (value) return value;
+        const provides = app && (
+          (app._vnode && app._vnode.component && app._vnode.component.appContext && app._vnode.component.appContext.provides) ||
+          (app._context && app._context.provides)
+        );
+        if (provides) {
+          const sym = Object.getOwnPropertySymbols(provides).find(k => {
+            try { return provides[k] && provides[k]._s && typeof provides[k]._s.get === 'function'; }
+            catch (_) { return false; }
+          });
+          const value2 = sym && provides[sym]._s.get(id);
+          if (value2) return value2;
+        }
+      } catch (_) {}
+      return null;
+    }
+    function store(id) {
+      if (_stores.has(id)) return _stores.get(id);
+      for (const root of roots()) {
+        const value = storeFromPinia(root, id);
+        if (value) { _stores.set(id, value); return value; }
+      }
+      return null;
+    }
+    async function initStores() {
+      const now = Date.now();
+      if (_storeInit && now - _storeInitAt < 5000) return _storeInit;
+      _storeInitAt = now;
+      _storeInit = (async () => {
+        const ids = ['gameState', 'adsStore', 'userState', 'bedWarsStore', 'roomState'];
+        // First use a live Pinia instance if the app already exposes one.
+        for (const id of ids) store(id);
+        // Fallback: import the app's Vite entry module and locate exported
+        // Pinia store definitions by their stable $id, without depending on
+        // Vue's component/provides object layout.
+        for (const root of roots()) {
+          try {
+            const doc = root.document;
+            if (!doc || !doc.querySelectorAll) continue;
+            const scripts = Array.from(doc.querySelectorAll('script[type="module"][src]'));
+            const entry = scripts.find(el => /\/assets\/index-[^/]+\.js(?:[?#].*)?$/.test(el.src || ''));
+            if (!entry) continue;
+            const ns = await import(new URL(entry.src, doc.baseURI).href);
+            for (const id of ids) {
+              if (_stores.has(id)) continue;
+              const useStore = Object.values(ns).find(v =>
+                typeof v === 'function' && v.$id === id
+              );
+              if (useStore) {
+                _storeFns.set(id, useStore);
+                try {
+                  const instance = useStore();
+                  if (instance) _stores.set(id, instance);
+                } catch (_) {
+                  // Calling a Pinia definition may require the app's active
+                  // Pinia context; keep the function for a later retry.
+                }
+              }
+            }
+          } catch (e) {
+            // Cross-origin frames, CSP, or a changed bundle name are normal
+            // discovery failures; other supported paths remain available.
+          }
+        }
+        return _stores;
+      })().finally(() => { _storeInit = null; });
+      return _storeInit;
+    }
+    function validWorld(gw) {
+      try { return !!(gw && typeof gw === 'object' && gw.player); }
+      catch (_) { return false; }
+    }
+    function findWorld() {
+      for (const root of roots()) {
+        try {
+          const direct = root.gameWorld;
+          if (validWorld(direct)) return direct;
+        } catch (_) {}
+        try {
+          const hooks = root.NIMBYS && root.NIMBYS.hooks;
+          const hooked = hooks && hooks.gameWorld;
+          if (validWorld(hooked)) return hooked;
+          const topO = (root[0] && root[0].top && root[0].top.o) || (root.top && root.top.o);
+          const fromO = topO && (
+            topO.gameWorld ||
+            (topO._stores && topO._stores.get && topO._stores.get('gameState') &&
+              topO._stores.get('gameState').gameWorld)
+          );
+          if (validWorld(fromO)) return fromO;
+        } catch (_) {}
+        const gs = storeFromPinia(root, 'gameState');
+        try { if (validWorld(gs && gs.gameWorld)) return gs.gameWorld; } catch (_) {}
+      }
+      try {
+        const gs = store('gameState');
+        if (validWorld(gs && gs.gameWorld)) return gs.gameWorld;
+      } catch (_) {}
+      return null;
+    }
     function world() {
       const now = performance.now();
-      if (_wc && now - _wt < 500) return _wc;
+      if (_wc && now - _wt < 100) return _wc;
       _wt = now;
-      try {
-        if (window.gameWorld && window.gameWorld.player) { if (_wc !== window.gameWorld) { _wc = window.gameWorld; _wEpoch++; } return _wc; }
-        if (window.NIMBYS && window.NIMBYS.hooks && window.NIMBYS.hooks.gameWorld && window.NIMBYS.hooks.gameWorld.player) {
-          const gw = window.NIMBYS.hooks.gameWorld;
-          if (_wc !== gw) { _wc = gw; _wEpoch++; }
-          return _wc;
-        }
-        const app = document.querySelector('#app') && document.querySelector('#app').__vue_app__;
-        if (app) {
-          const provides = (app._vnode && app._vnode.component && app._vnode.component.appContext && app._vnode.component.appContext.provides) || (app._context && app._context.provides);
-          if (provides) {
-            const sym = Object.getOwnPropertySymbols(provides).find(s => provides[s] && provides[s]._s);
-            if (sym) {
-              const gs = provides[sym]._s.get('gameState');
-              if (gs) { const gw = gs.gameWorld || null; if (_wc !== gw) _wEpoch++; _wc = gw; return _wc; }
-            }
-          }
-          const pinia = app.config && app.config.globalProperties && app.config.globalProperties.$pinia;
-          const gs2 = pinia && pinia._s && pinia._s.get('gameState');
-          if (gs2) { const gw = gs2.gameWorld || null; if (_wc !== gw) _wEpoch++; _wc = gw; return _wc; }
-        }
-        if (_wc) _wEpoch++;
-        _wc = null;
-      } catch (e) { _wc = null; }
+      let next = null;
+      try { next = findWorld(); } catch (_) { next = null; }
+      if (next !== _wc) {
+        const prev = _wc;
+        _wc = next;
+        _wEpoch++;
+        _pc = null; _pw = null; _pt = 0;
+        try { _worldListeners.forEach(fn => fn(next, prev)); } catch (_) {}
+      }
       return _wc;
     }
     function camera() {
@@ -578,12 +682,16 @@ onWorldChange(w, prev) {
     }
 const _worldListeners = new Set();
 return {
-  world, camera, pos, players, mobs, isPlayerEntity,
+  world, camera, pos, players, mobs, isPlayerEntity, store, stores: () => _stores, init: initStores,
   get epoch() { return _wEpoch; },
   onWorldChange(fn) { _worldListeners.add(fn); return () => _worldListeners.delete(fn); },
   _fireWorldChange(w, prev) { _worldListeners.forEach(fn => { try { fn(w, prev); } catch (_) {} }); }
 };
   })();
+
+  // Begin game-store discovery early. Game.world() remains synchronous and
+  // continues using direct globals/Pinia/NIMBYS fallbacks while this resolves.
+  Game.init().catch(e => console.warn('[AeroClient] store discovery failed:', e));
 
   /* ===== Physics ===== */
   const Physics = (() => {
@@ -5098,17 +5206,8 @@ return 'en';
       // mismatch and re-patch instead of trusting a boolean flag.
       st._noop = function () {};
       st._getPlayer = () => {
-        try {
-          const app = document.querySelector('#app');
-          if (!app || !app.__vue_app__) return null;
-          const provides = app.__vue_app__._context.provides;
-          if (!provides) return null;
-          const sym = Object.getOwnPropertySymbols(provides).find(s => provides[s] && provides[s]._s);
-          if (!sym) return null;
-          const gs = provides[sym]._s.get('gameState');
-          if (!gs || !gs.gameWorld) return null;
-          return gs.gameWorld.player || null;
-        } catch (e) { return null; }
+        try { const gw = Game.world(); return gw && gw.player || null; }
+        catch (_) { return null; }
       };
       st._applyPatch = () => {
         const p = st._getPlayer();
@@ -6789,12 +6888,12 @@ st._uploadedBlobURL = null;
       }
       function getStores() {
         try {
-          const app = document.querySelector("#app") && document.querySelector("#app").__vue_app__;
-          if (!app) return null;
-          const prov = (app._vnode && app._vnode.component && app._vnode.component.appContext && app._vnode.component.appContext.provides) || (app._context && app._context.provides);
-          if (!prov) return null;
-          const sym = Object.getOwnPropertySymbols(prov).find(s => prov[s] && prov[s]._s);
-          return sym ? prov[sym]._s : null;
+          // Keep the old Map-like call sites working while the adapter fills
+          // its cache from Pinia or the imported application entry.
+          const ids = ['gameState', 'adsStore', 'userState', 'bedWarsStore', 'roomState'];
+          const out = new Map();
+          ids.forEach(id => { const value = Game.store(id); if (value) out.set(id, value); });
+          return out;
         } catch (_) { return null; }
       }
       const TeamInfo = {
@@ -7706,14 +7805,9 @@ function ocFwd(){ if(ocHistIdx<ocHist.length-1){ ocHistIdx++; ocNav=ocHist[ocHis
 function ocReadName(){
   try{ if(typeof window.getCurrentUsername==='function'){ var n=window.getCurrentUsername(); if(n) return String(n); } }catch(_){}
   try{
-    var app=document.querySelector('#app')&&document.querySelector('#app').__vue_app__;
-    if(app){
-      var prov=(app._vnode&&app._vnode.component&&app._vnode.component.appContext&&app._vnode.component.appContext.provides)||(app._context&&app._context.provides);
-      if(prov){
-        var sym=Object.getOwnPropertySymbols(prov).find(function(s){ return prov[s]&&prov[s]._s; });
-        if(sym){ var st=prov[sym]._s.get('userState'); var u=st&&st.user; if(u&&u.name) return u.name; }
-      }
-    }
+    var st = Game.store('userState');
+    var u = st && st.user;
+    if(u && u.name) return u.name;
   }catch(_){}
   try{ var w=Game.world(); if(w&&w.player&&w.player.name) return w.player.name; }catch(_){}
   return null;
@@ -8307,7 +8401,7 @@ function ocChangelogPage(main){
   var cb=ce('button','oc-close',head); cb.innerHTML=ICONS.x; cb.onclick=close_;
   var scroll=ce('div','oc-scroll',ce('div','oc-body',main));
   var w=ce('div','oc-info',scroll);
-  w.innerHTML='<b>AeroClient v1.0.0</b> — Official Release<br><br>Stable release.';
+  w.innerHTML='<b>AeroClient v1.1.0</b> — MineFun Compatibility Update<br><br>Stable release.';
 }
 
 function draw(){
@@ -9309,7 +9403,7 @@ setInterval(() => {
   document.addEventListener('mouseup', e => { Input._up('Mouse' + e.button); }, true);
 
   window.AeroClient = {
-    version: '1.0.0',
+    version: '1.1.0',
     Config, Mods, HUD, GUI, Editor, Reach, Game, Physics, PointerLock, PixelEditor, IDB, PDB, Confirm, Plugins, ICONS,
     StatsInline,
     open: () => GUI.open(),
@@ -9339,7 +9433,7 @@ setInterval(() => {
     if (document.hidden) { try { Config.flush(); } catch (_) {} }
   });
 
-  console.log('%c✦ AeroClient v1.0.0 — OFFICIAL RELEASE', 'color:#93c5fd;font-weight:bold;font-size:13px;background:#0f0f11;padding:4px 8px;border-radius:4px');
+  console.log('%c✦ AeroClient v1.1.0 — MINEFUN COMPATIBILITY UPDATE', 'color:#93c5fd;font-weight:bold;font-size:13px;background:#0f0f11;padding:4px 8px;border-radius:4px');
   console.log('  Start: R-Shift / F8');
   console.log('  Mods:', Mods.all().length);
   console.log('  + Config: .bak fallback + beforeunload flush');
