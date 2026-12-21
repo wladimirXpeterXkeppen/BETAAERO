@@ -61,9 +61,7 @@
     let _atkPatched = false;
 
     // Arm
-    let _armSys = null;
-    let _armObj = null;
-    let _armOrigVisible = null;
+    let _armItems = [];
     let _armTickId = 0;
 
     /* ============================================================
@@ -242,18 +240,30 @@
 
     function _npcGetSys() {
         const gw = getGameWorld();
-        if (!gw || !gw.systemsManager || !gw.systemsManager.activeSystems) return null;
-        const arr = gw.systemsManager.activeSystems;
-        for (let i = 0; i < arr.length; i++) {
-            const s = arr[i];
-            if (s && s.gameWorld === gw && s.blockDestruction &&
-                typeof s.placeBlockOnIntersect === 'function' &&
-                typeof s._handleProgressiveBlockBreaking === 'function' &&
-                'lastBlockPlacingTime' in s && 'lastBlockBreakingTime' in s) {
-                return s;
-            }
+        const sm = gw && gw.systemsManager;
+        if (!gw || !sm || typeof sm.getSystem !== 'function') return null;
+
+        // systemsManager.activeSystems は公開 getter が undefined を返すため、
+        // getSystem() の instanceof 判定を Symbol.hasInstance で照合する。
+        function PlacementSystemMatcher() {}
+        try {
+            Object.defineProperty(PlacementSystemMatcher, Symbol.hasInstance, {
+                configurable: true,
+                value: function (sys) {
+                    return !!sys &&
+                        sys.gameWorld === gw &&
+                        typeof sys.placeBlockOnIntersect === 'function' &&
+                        typeof sys._handleBlockPlacing === 'function' &&
+                        ('lastBlockPlacingTime' in sys) &&
+                        ('lastBlockBreakingTime' in sys) &&
+                        ('blockPlacingIntervalMs' in sys);
+                }
+            });
+            return sm.getSystem(PlacementSystemMatcher) || null;
+        } catch (e) {
+            console.warn('[SlowTime] placement system lookup failed:', e);
+            return null;
         }
-        return null;
     }
 
     function _npcPatch(sys) {
@@ -265,30 +275,14 @@
             Object.defineProperty(sys, 'blockPlacingIntervalMs', {
                 configurable: true,
                 get: function () {
-                    const now = performance.now();
-
-                    if (_pendingClick && now - _pendingClickTime > 500) {
-                        _pendingClick = false;
-                    }
-                    if (_pendingClick && !_placedSinceLastClick) return 0;
-
-                    if (_rightMBDown && _placedSinceLastClick) {
-                        return _cfg.placeIntervalMs != null ? _cfg.placeIntervalMs : 200;
-                    }
-                    return 999999;
+                    const value = Number(_cfg.placeIntervalMs);
+                    return Number.isFinite(value) && value >= 0 ? value : 200;
                 }
             });
 
-            if (!_origPlaceBlock) {
-                _origPlaceBlock = sys._placeBlock;
-                sys._placeBlock = function () {
-                    _placedSinceLastClick = true;
-                    _pendingClick = false;
-                    return _origPlaceBlock.apply(this, arguments);
-                };
-            }
             _npcPatched = true;
-            console.log('[SlowTime] place hook installed');
+            console.log('[SlowTime] place interval hook installed:',
+                sys.blockPlacingIntervalMs, 'ms');
         } catch (e) {
             console.warn('[SlowTime] npcPatch failed:', e);
         }
@@ -383,38 +377,44 @@
     /* ============================================================
        Arm hide
        ============================================================ */
-    function _findArmSys() {
-        const gw = getGameWorld();
-        if (!gw || !gw.systemsManager || !gw.systemsManager.activeSystems) return null;
-        const arr = gw.systemsManager.activeSystems;
-        for (let i = 0; i < arr.length; i++) {
-            const s = arr[i];
-            if (s && s.arms && typeof s.rightArmDown !== 'undefined') return s;
-        }
-        return null;
-    }
-
     function _armTick() {
         if (!_cfg.hideArm) return;
-        if (!_armObj || !_armObj.parent) {
-            if (_armObj && !_armObj.parent) {
-                _armObj = null; _armOrigVisible = null; _armSys = null;
-            }
-            const sys = _findArmSys();
-            if (sys && sys.arms) {
-                _armSys = sys;
-                _armObj = sys.arms;
-                _armOrigVisible = _armObj.visible;
-            }
+
+        const gw = getGameWorld();
+        const root = gw && gw.threeScene && gw.threeScene.foregrScene;
+        if (!root) return;
+
+        const targets = new Set(['RightArm', 'LeftArm']);
+        const found = [];
+
+        function walk(obj) {
+            if (!obj) return;
+            if (targets.has(obj.name)) found.push(obj);
+            for (const child of obj.children || []) walk(child);
         }
-        if (_armObj && _armObj.visible !== false) _armObj.visible = false;
+
+        walk(root);
+
+        // Drop objects that were removed from the scene.
+        _armItems = _armItems.filter(item => item.obj && item.obj.parent);
+
+        for (const obj of found) {
+            let item = _armItems.find(entry => entry.obj === obj);
+            if (!item) {
+                item = { obj, originalVisible: obj.visible };
+                _armItems.push(item);
+            }
+            obj.visible = false;
+        }
     }
 
     function _restoreArm() {
-        if (_armObj && _armOrigVisible !== null) {
-            try { _armObj.visible = _armOrigVisible; } catch (_) {}
+        for (const item of _armItems) {
+            try {
+                if (item.obj) item.obj.visible = item.originalVisible;
+            } catch (_) {}
         }
-        _armSys = null; _armObj = null; _armOrigVisible = null;
+        _armItems = [];
     }
 
     function _updateArmHook() {
@@ -481,7 +481,7 @@
         name: 'Slow Time',
         category: 'Gameplay',
         icon: 'svg:lightning',
-        description: 'Slow time + Minecraft-style placement + no CT + hide arm (v14)',
+        description: 'Slow time + adjustable placement interval + scene-based arm hide (v14 revived)',
         defaultEnabled: false,
         settings: [
             { id: 'toggleKey',           type: 'keybind', label: 'Slow toggle key',        default: 'KeyG' },
@@ -604,5 +604,6 @@
         }
     });
 
-    console.log('[SlowTime v14] Plugin registered — press G to toggle slow');
+    console.log('[SlowTime v14 revived] Plugin registered — press G to toggle slow');
+    console.log('[SlowTime] TAS setup: after storing the placement system in DevTools, run window.__aeroPlaceSys = temp1 (replace temp1 if Chrome used another name).');
 })();
